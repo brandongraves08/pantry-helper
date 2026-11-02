@@ -85,10 +85,17 @@ class DetectionActionResponse(BaseModel):
 
 
 def _find_existing_item(db: Session, name: str, brand: Optional[str] = None) -> Optional[InventoryItem]:
-    """Find an inventory item matching name (and brand if given)."""
+    """Find an inventory item matching name (preferring the given brand).
+
+    ``inventory_items.canonical_name`` is UNIQUE (app/db/models.py), so a brand
+    mismatch must still resolve to the existing row: returning None here made the
+    caller INSERT a duplicate name and fail with a UNIQUE violation (HTTP 500).
+    """
     q = db.query(InventoryItem).filter(InventoryItem.canonical_name.ilike(name.strip()))
     if brand:
-        q = q.filter(InventoryItem.brand.ilike(brand.strip()))
+        match = q.filter(InventoryItem.brand.ilike(brand.strip())).first()
+        if match:
+            return match
     return q.first()
 
 

@@ -137,6 +137,25 @@ def test_approve_detection_falls_back_to_quantity_estimate(client, db):
     assert state.is_manual is True
 
 
+def test_approve_detection_with_different_brand_reuses_existing_item(client, db):
+    """inventory_items.canonical_name is unique — a different brand must reuse the row."""
+    existing = InventoryItem(canonical_name="Milk", brand="Horizon")
+    db.add(existing)
+    db.flush()
+    db.add(InventoryState(item_id=existing.id, count_estimate=1, confidence=0.6,
+                          last_seen_at=datetime.utcnow()))
+    db.commit()
+
+    capture = _seed_capture(db, [
+        {"name": "Milk", "brand": "Great Value", "quantity_estimate": 2, "confidence": 0.9},
+    ])
+
+    resp = client.post(f"/v1/captures/{capture.id}/detections/0/approve")
+
+    assert resp.status_code == 200
+    assert db.query(InventoryItem).filter(InventoryItem.canonical_name == "Milk").count() == 1
+
+
 def test_edit_detection_honours_explicit_count(client, db):
     """Editing a detection must write the reviewer's count, not the vision estimate."""
     capture = _seed_capture(db, [{"name": "Tomatoes", "quantity_estimate": 12, "confidence": 0.8}])
