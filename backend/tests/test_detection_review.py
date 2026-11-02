@@ -57,6 +57,27 @@ def _seed_item(db, name, count=2, confidence=0.9, is_manual=False):
     return item, state
 
 
+def test_list_detections_reports_inventory_state(client, db):
+    """The review UI reads detections + whether each one is already tracked."""
+    capture = _seed_capture(db, [
+        {"name": "Milk", "quantity_estimate": 1, "confidence": 0.9},
+        {"name": "Ghost Item", "quantity_estimate": 2, "confidence": 0.4},
+    ])
+    _seed_item(db, "Milk", count=2, confidence=0.9)
+
+    resp = client.get(f"/v1/captures/{capture.id}/detections")
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["detection_count"] == 2
+    by_name = {item["name"]: item for item in data["items"]}
+    assert by_name["Milk"]["in_inventory"] is True
+    assert by_name["Milk"]["current_count"] == 2
+    assert by_name["Ghost Item"]["in_inventory"] is False
+    # Sorted by confidence, highest first
+    assert data["items"][0]["name"] == "Milk"
+
+
 def test_reject_detection_removes_vision_added_state(client, db):
     """Rejecting a detection for a vision-tracked item must return 200 and drop the state."""
     capture = _seed_capture(db, [{"name": "Milk", "quantity_estimate": 1, "confidence": 0.9}])
