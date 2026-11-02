@@ -10,6 +10,11 @@ from app.db.models import (
     HouseholdMember, DietaryRestriction, ItemAllergen, MealPlan, MealPlanEntry,
 )
 
+# GET /v1/meal-plans/{id}/verify defaults to a rolling window (today → today+6),
+# so meal-plan fixtures must land inside it. A hardcoded date silently falls out
+# of the window as the clock advances and the assertions then see an empty list.
+TODAY = date.today()
+
 
 def _create_inventory(db, name, count=2, par=4):
     """Helper: create an inventory item with stock."""
@@ -131,11 +136,11 @@ class TestAllergenWarnings:
         ))
 
         # Create meal plan
-        plan = MealPlan(week_start=date(2026, 8, 17), name="Test Week")
+        plan = MealPlan(week_start=TODAY, name="Test Week")
         db.add(plan)
         db.flush()
         db.add(MealPlanEntry(
-            meal_plan_id=plan.id, plan_date=date(2026, 8, 17),
+            meal_plan_id=plan.id, plan_date=TODAY,
             meal_type="dinner", recipe_id=recipe.id,
         ))
         db.commit()
@@ -165,11 +170,11 @@ class TestAllergenWarnings:
             inventory_item_id=beef.id, allergen="peanuts", is_present=True,
         ))
 
-        plan = MealPlan(week_start=date(2026, 8, 17), name="Test")
+        plan = MealPlan(week_start=TODAY, name="Test")
         db.add(plan)
         db.flush()
         db.add(MealPlanEntry(
-            meal_plan_id=plan.id, plan_date=date(2026, 8, 17),
+            meal_plan_id=plan.id, plan_date=TODAY,
             meal_type="dinner", recipe_id=recipe.id,
         ))
         db.commit()
@@ -187,11 +192,11 @@ class TestAllergenWarnings:
             inventory_item_id=beef.id, allergen="peanuts", is_present=True,
         ))
 
-        plan = MealPlan(week_start=date(2026, 8, 17), name="Test")
+        plan = MealPlan(week_start=TODAY, name="Test")
         db.add(plan)
         db.flush()
         db.add(MealPlanEntry(
-            meal_plan_id=plan.id, plan_date=date(2026, 8, 17),
+            meal_plan_id=plan.id, plan_date=TODAY,
             meal_type="dinner", recipe_id=recipe.id,
         ))
         db.commit()
