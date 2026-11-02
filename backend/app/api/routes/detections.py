@@ -99,11 +99,16 @@ def _add_to_inventory(
     brand: Optional[str] = None,
     package_type: Optional[str] = None,
     quantity_estimate: Optional[int] = None,
-    count: int = 1,
+    count: Optional[int] = None,
     par_level: Optional[int] = None,
     expires_at: Optional[str] = None,
 ) -> tuple[InventoryItem, InventoryState]:
-    """Add an item to inventory from a detection."""
+    """Add an item to inventory from a detection.
+
+    ``count`` is the reviewer-confirmed quantity and always wins. The vision
+    pipeline's ``quantity_estimate`` is only a fallback for callers that have no
+    confirmed count (count is None).
+    """
     item = _find_existing_item(db, name, brand)
     if not item:
         item = InventoryItem(
@@ -114,12 +119,14 @@ def _add_to_inventory(
         db.add(item)
         db.flush()
 
+    effective_count = count if count is not None else (quantity_estimate or 1)
+
     state = db.query(InventoryState).filter(
         InventoryState.item_id == item.id,
     ).first()
 
     if state:
-        state.count_estimate = count
+        state.count_estimate = effective_count
         state.confidence = 1.0
         state.is_manual = True
         if par_level is not None:
@@ -127,7 +134,7 @@ def _add_to_inventory(
     else:
         state = InventoryState(
             item_id=item.id,
-            count_estimate=count,
+            count_estimate=effective_count,
             par_level=par_level or 0,
             confidence=1.0,
             is_manual=True,
@@ -141,9 +148,6 @@ def _add_to_inventory(
         except ValueError:
             pass
 
-    if quantity_estimate:
-        state.count_estimate = quantity_estimate
-
     db.commit()
     db.refresh(item)
     db.refresh(state)
@@ -151,26 +155,23 @@ def _add_to_inventory(
 
 
 def _remove_from_inventory(db: Session, capture: Capture, name: str, brand: Optional[str] = None) -> bool:
-    """Remove an item from inventory that was added from this capture."""
+    """Remove an item from inventory that was added from this capture.
+
+    InventoryState has no capture_id column (see app/db/models.py), so removal
+    cannot be scoped to the originating capture — adding that column would need
+    a migration. User-verified rows (is_manual=True) are never deleted here:
+    rejecting a vision detection must not throw away stock the household
+    confirmed by hand.
+    """
     item = _find_existing_item(db, name, brand)
     if not item:
         return False
 
     state = db.query(InventoryState).filter(
         InventoryState.item_id == item.id,
-        InventoryState.capture_id == capture.id,
         InventoryState.is_manual == False,
     ).first()
 
-    if state:
-        db.delete(state)
-        db.commit()
-        return True
-
-    # Fallback: remove any state with this name
-    state = db.query(InventoryState).filter(
-        InventoryState.item_id == item.id,
-    ).first()
     if state:
         db.delete(state)
         db.commit()
@@ -310,7 +311,9 @@ async def approve_detection(
     if not name:
         raise HTTPException(status_code=400, detail="Item name is required")
 
-    count = req.count if req and req.count is not None else detected.get("quantity_estimate", 1)
+    # Only an explicit reviewer count overrides the vision estimate; None lets
+    # _add_to_inventory fall back to the detection's quantity_estimate.
+    count = req.count if req and req.count is not None else None
     _add_to_inventory(
         db, capture,
         name=name,
