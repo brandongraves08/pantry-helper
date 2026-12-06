@@ -27,6 +27,10 @@ A battery-powered, event-driven pantry inventory system using ESP32 camera, Open
 - **Emergency plan** — standalone 90-day food and water preparedness guide with locally saved checklist progress; plan targets are separate from pantry stock and shopping data
 - **Prepping gear** — separate saved inventory for emergency equipment and supplies, searchable by item, category, location, and notes
 
+## Install Pantry Helper on iPhone
+
+Open `https://pantry.homelab.graveystudios.com` in **Safari** while connected to the lab and signed in through the existing lab access flow. Tap **Share** (the square with the up arrow), choose **Add to Home Screen**, review the name, then tap **Add**. Launch Pantry Helper from its new Home Screen icon. The app shell can be cached for startup; inventory and other API data stay network-only and are not saved for offline use.
+
 ## Custom pantry barcode labels
 
 On **Scan Barcode**, choose **Make a Pantry Label**, enter the item name, optional package description (for example, `1 lb bag`), and number of packages. Creating the label adds that package count to inventory and generates a local Code 128 barcode with a label date. Print at actual size, then attach a copy to each like-for-like package; use the print dialog's copies setting when needed.

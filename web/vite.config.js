@@ -36,31 +36,6 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
-        runtimeCaching: [
-          {
-            urlPattern: /^https?:\/\/.*\/v1\/.*/i,
-            handler: 'NetworkFirst',
-            options: {
-              cacheName: 'api-cache',
-              expiration: {
-                maxEntries: 100,
-                maxAgeSeconds: 60 * 60 * 24
-              },
-              networkTimeoutSeconds: 10
-            }
-          },
-          {
-            urlPattern: /^https?:\/\/.*\/health.*/i,
-            handler: 'NetworkFirst',
-            options: {
-              cacheName: 'health-cache',
-              expiration: {
-                maxEntries: 5,
-                maxAgeSeconds: 60 * 5
-              }
-            }
-          }
-        ]
       }
     })
   ],
