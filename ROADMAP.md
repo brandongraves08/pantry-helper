@@ -90,6 +90,7 @@ Echo → Alexa skill "Pantry Helper" (Lambda, alexa-hosted)
 | 5 | **Supply forecasting** — ✅ **Deployed** (08-17). `GET /v1/inventory/supply-forecast` calculates days-until-empty from `consumption_events` (configurable window). `POST /v1/consumption` logs events. Items sorted critical→low→depleting→stable→no_data. |
 | 6 | **Backend test suite (pytest)** — ✅ **54 tests passing** (08-17): parse_quantity (34), recipe suggestions (4), allergen warnings (3), household API (4), supply forecast (9). |
 | 7 | **Expiry OCR** — ✅ **Wired** (08-17). Vision pipeline's `expiry_date` now flows through detection approval into `inventory_state.expires_at` automatically. |
+| 12 | **ChatGPT + Walmart integration** (planned 12-13) — Read-only MCP endpoint for ChatGPT (`/mcp`, bearer token, tunnel-restricted) and Walmart Affiliate-API product lookup on the shopping list with dated cache and offline fallback, plus an in-app Settings section with masked status. Design: `docs/superpowers/specs/2026-12-13-chatgpt-walmart-integration-design.md`; plan: `docs/superpowers/plans/2026-12-13-chatgpt-walmart-integration.md`. No cart/checkout. Needs Brandon's go for public `/mcp` exposure, Walmart.io credentials, and the CT202 deploy. |
 
 ### P3 — Parked / separate tracks
 
