@@ -185,6 +185,37 @@ curl -s -o /dev/null -w "%{http_code}" http://pantry.local:3000/
 
 ---
 
+## Admin API
+
+Operational endpoints under `/v1/admin`. Reads are open on the LAN; every
+write (POST/PATCH/DELETE) requires the shared bearer token when
+`PANTRY_API_TOKEN` is set: `Authorization: Bearer <token>`.
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| GET | `/v1/admin/stats` | Capture/queue/rate-limit counters |
+| GET | `/v1/admin/diagnostics` | One-shot DB/storage/queue/workers snapshot (503 only when the DB check fails) |
+| GET | `/v1/admin/db-stats` | Row counts for a fixed allowlist of tables |
+| GET | `/v1/admin/workers` | Celery workers (`available: false` when the broker is down) |
+| GET | `/v1/admin/queue-info` | Detailed queue information |
+| GET | `/v1/admin/storage/stats` | Storage usage plus `quota_limit_mb` / `over_quota` |
+| GET | `/v1/admin/task-status/{task_id}` | Task state; unknown ids return 404 |
+| POST | `/v1/admin/process-capture/{capture_id}` | Process one capture (`?sync=true` to wait) |
+| POST | `/v1/admin/process-pending` | Process stored captures (`?limit=`, `?sync=`) |
+| POST | `/v1/admin/cancel-task/{task_id}` | Revoke a task |
+| POST | `/v1/admin/storage/cleanup` | Enforce image retention (`?days=1..365`, `?dry_run=true`) |
+| POST | `/v1/admin/storage/cleanup-failed` | Purge failed-capture images (`?days=1..365`, `?dry_run=true`) |
+| POST | `/v1/admin/storage/cleanup-orphans` | Delete unreferenced image files (`?dry_run=true`) |
+| POST | `/v1/admin/storage/check-quota` | Check quota and clean up if over (`?max_storage_mb=`) |
+
+Destructive endpoints write one `admin_action` log line with the action name,
+the `dry_run` flag and a structured result. `dry_run=true` never deletes
+anything; if the deployed retention/storage service is too old to support a
+dry run the request is refused with HTTP 501 rather than performing the
+destructive action.
+
+---
+
 ## Backup & Restore
 
 ### PBS Backup (Automatic)
