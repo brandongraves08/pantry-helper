@@ -94,6 +94,30 @@ class StorageManager:
             logger.error(f"Failed to save image {device_id}/{capture_id}: {str(e)}")
             raise IOError(f"Failed to save image: {str(e)}")
 
+    def _resolve(self, image_path: str) -> Optional[Path]:
+        """Resolve an image path, refusing absolute paths and escapes from storage.
+
+        Returns None when the path is unsafe: absolute, containing ``..`` that
+        escapes ``storage_path``, or a symlink whose target is outside it.
+        """
+        if not image_path:
+            return None
+        candidate = Path(image_path)
+        if candidate.is_absolute():
+            return None
+        try:
+            base = self.storage_path.resolve()
+            resolved = (base / candidate).resolve()
+        except (OSError, RuntimeError):
+            return None
+        if resolved == base or not resolved.is_relative_to(base):
+            return None
+        return resolved
+
+    def is_image_path_safe(self, image_path: str) -> bool:
+        """Return True when ``image_path`` stays inside the storage directory."""
+        return self._resolve(image_path) is not None
+
     def delete_image(self, image_path: str) -> bool:
         """
         Delete image file.
@@ -102,11 +126,14 @@ class StorageManager:
             image_path: Relative path to image
 
         Returns:
-            True if deleted, False if not found
+            True if deleted, False if not found or the path is unsafe
         """
-        try:
-            full_path = self.storage_path / image_path
+        full_path = self._resolve(image_path)
+        if full_path is None:
+            logger.warning(f"Refusing to delete unsafe image path: {image_path}")
+            return False
 
+        try:
             if full_path.exists():
                 full_path.unlink()
                 logger.info(f"Deleted image: {image_path}")
@@ -127,11 +154,14 @@ class StorageManager:
             image_path: Relative path to image
 
         Returns:
-            File size in bytes, 0 if not found
+            File size in bytes, 0 if not found or the path is unsafe
         """
-        try:
-            full_path = self.storage_path / image_path
+        full_path = self._resolve(image_path)
+        if full_path is None:
+            logger.warning(f"Refusing to stat unsafe image path: {image_path}")
+            return 0
 
+        try:
             if full_path.exists():
                 return full_path.stat().st_size
 
@@ -187,7 +217,7 @@ class StorageManager:
                 "newest_file": None,
             }
 
-    def cleanup_orphaned_images(self) -> int:
+    def cleanup_orphaned_images(self, dry_run: bool = False) -> dict:
         """
         Delete images that don't have corresponding DB records.
 
@@ -195,15 +225,20 @@ class StorageManager:
         referenced in the database. Useful for cleaning up after failed uploads
         or manual database maintenance.
 
+        Args:
+            dry_run: Report orphaned files without deleting them.
+
         Returns:
-            Number of orphaned images deleted
+            Dictionary with ``success``, ``dry_run``, ``deleted_count`` and
+            ``orphans`` (filenames found without a DB record).
         """
         # Import here to avoid circular dependency
-        from sqlalchemy.orm import Session
         from app.db.database import SessionLocal
         from app.db.models import Capture
 
         deleted_count = 0
+        orphans: list[str] = []
+        db = None
 
         try:
             db = SessionLocal()
@@ -223,18 +258,42 @@ class StorageManager:
                 )
 
                 if not capture:
-                    logger.warning(f"Orphaned image found: {filename}")
-                    self.delete_image(f"images/{filename}")
-                    deleted_count += 1
+                    orphans.append(filename)
+                    if dry_run:
+                        logger.info(f"Orphaned image (dry run): {filename}")
+                    else:
+                        logger.warning(f"Orphaned image found: {filename}")
+                        if self.delete_image(f"images/{filename}"):
+                            deleted_count += 1
 
-            logger.info(f"Cleanup complete: {deleted_count} orphaned images deleted")
+            logger.info(
+                "Cleanup complete",
+                extra={
+                    "action": "cleanup_orphaned_images",
+                    "dry_run": dry_run,
+                    "orphans": len(orphans),
+                    "deleted": deleted_count,
+                },
+            )
+            return {
+                "success": True,
+                "dry_run": dry_run,
+                "deleted_count": deleted_count,
+                "orphans": orphans,
+            }
 
         except Exception as e:
             logger.error(f"Error during orphan cleanup: {str(e)}")
+            return {
+                "success": False,
+                "dry_run": dry_run,
+                "deleted_count": deleted_count,
+                "orphans": orphans,
+                "error": str(e),
+            }
         finally:
-            db.close()
-
-        return deleted_count
+            if db is not None:
+                db.close()
 
 
 # Global instance

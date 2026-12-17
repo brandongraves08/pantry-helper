@@ -29,7 +29,7 @@ class CaptureDetail(BaseModel):
     captured_at: datetime
     status: str
     error_message: Optional[str] = None
-    image_path: str
+    image_path: Optional[str] = None
 
     latest_observation: Optional[dict] = None
 

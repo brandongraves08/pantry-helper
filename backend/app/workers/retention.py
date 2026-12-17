@@ -1,211 +1,350 @@
-"""Background worker for image retention policy enforcement."""
+"""Background worker for image retention policy enforcement.
 
+Retention purges image *files* only: capture rows and their audit metadata are
+preserved. A purged capture keeps its row with ``image_path = NULL`` and
+``image_purged_at`` set, so reruns are idempotent and history stays queryable.
+"""
+
+import fcntl
 import logging
-import os
+import time
 from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Optional
+
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.db.database import SessionLocal
 from app.db.models import Capture
 from app.services.storage import get_storage_manager
-from app.config import settings
 
 logger = logging.getLogger(__name__)
+
+MIN_RETENTION_DAYS = 1
+MAX_RETENTION_DAYS = 365
+MIN_BATCH_SIZE = 1
+MAX_BATCH_SIZE = 1000
+
+# Constant key for PostgreSQL session advisory locks.
+RETENTION_ADVISORY_LOCK_KEY = 0x726574656E74696F  # "retention" truncated to int8
+LOCK_FILENAME = ".retention.lock"
+
+
+def _utcnow() -> datetime:
+    """Naive UTC now, matching the naive UTC datetimes stored in the DB."""
+    return datetime.utcnow()
+
+
+def _clamp(value: int, minimum: int, maximum: int) -> int:
+    return max(minimum, min(maximum, int(value)))
+
+
+class _RetentionLock:
+    """Non-blocking run lock: PG advisory lock or an flock on a lock file."""
+
+    def __init__(self, db: Session, storage_path: Path):
+        self.db = db
+        self.storage_path = Path(storage_path)
+        self._fd = None
+        self._postgres = False
+
+    def acquire(self) -> bool:
+        dialect = self.db.bind.dialect.name if self.db.bind is not None else ""
+        if dialect == "postgresql":
+            acquired = self.db.execute(
+                text("SELECT pg_try_advisory_lock(:key)"),
+                {"key": RETENTION_ADVISORY_LOCK_KEY},
+            ).scalar()
+            self._postgres = bool(acquired)
+            return self._postgres
+
+        lock_path = self.storage_path / LOCK_FILENAME
+        try:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            self._fd = open(lock_path, "a+")
+            fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError:
+            if self._fd is not None:
+                self._fd.close()
+                self._fd = None
+            return False
+
+    def release(self) -> None:
+        if self._postgres:
+            try:
+                self.db.execute(
+                    text("SELECT pg_advisory_unlock(:key)"),
+                    {"key": RETENTION_ADVISORY_LOCK_KEY},
+                )
+            except Exception:  # pragma: no cover - best effort on a dying session
+                logger.warning("Failed to release retention advisory lock")
+        elif self._fd is not None:
+            try:
+                fcntl.flock(self._fd, fcntl.LOCK_UN)
+            finally:
+                self._fd.close()
+                self._fd = None
 
 
 class RetentionPolicyEnforcer:
     """Enforces image retention policies and cleanup."""
 
-    # Default retention in days - can be overridden via env
-    DEFAULT_RETENTION_DAYS = int(os.getenv("IMAGE_RETENTION_DAYS", "30"))
-
-    def __init__(self):
-        """Initialize retention policy enforcer."""
-        self.storage_manager = get_storage_manager()
-        self.retention_days = self.DEFAULT_RETENTION_DAYS
-
-        logger.info(
-            f"Retention policy enforcer initialized (retention: {self.retention_days} days)"
-        )
-
-    def enforce_retention(self) -> dict:
-        """
-        Enforce image retention policy by deleting expired captures.
-
-        Returns:
-            Dictionary with stats: deleted_count, freed_mb, errors
-        """
-        logger.info(
-            f"Starting retention policy enforcement (retention: {self.retention_days} days)..."
-        )
-
-        db = SessionLocal()
-        deleted_count = 0
-        freed_bytes = 0
-        errors = 0
-
-        try:
-            # Calculate cutoff date
-            cutoff_date = datetime.utcnow() - timedelta(days=self.retention_days)
-
-            logger.info(f"Deleting captures before {cutoff_date.isoformat()}")
-
-            # Find captures older than retention period
-            old_captures = (
-                db.query(Capture).filter(Capture.captured_at < cutoff_date).all()
-            )
-
-            logger.info(f"Found {len(old_captures)} captures to process")
-
-            for capture in old_captures:
-                try:
-                    # Get image size before deletion
-                    image_size = self.storage_manager.get_image_size(capture.image_path)
-
-                    # Delete image file
-                    if self.storage_manager.delete_image(capture.image_path):
-                        freed_bytes += image_size
-                        deleted_count += 1
-
-                    # Note: Don't delete the Capture record itself, just the image
-                    # This preserves audit history and metadata
-                    capture.image_path = None  # Mark as image deleted
-                    db.add(capture)
-
-                except Exception as e:
-                    logger.error(f"Error processing capture {capture.id}: {str(e)}")
-                    errors += 1
-                    continue
-
-            # Commit all changes
-            if deleted_count > 0:
-                db.commit()
-
-            freed_mb = freed_bytes / (1024 * 1024)
-
-            logger.info(
-                f"Retention enforcement complete: "
-                f"{deleted_count} images deleted, {freed_mb:.2f} MB freed, {errors} errors"
-            )
-
-            return {
-                "success": True,
-                "deleted_count": deleted_count,
-                "freed_mb": freed_mb,
-                "errors": errors,
-                "cutoff_date": cutoff_date.isoformat(),
-            }
-
-        except Exception as e:
-            logger.exception(f"Error during retention enforcement: {str(e)}")
-            return {
-                "success": False,
-                "deleted_count": deleted_count,
-                "freed_mb": freed_bytes / (1024 * 1024),
-                "errors": errors + 1,
-                "error": str(e),
-            }
-
-        finally:
-            db.close()
-
-    def cleanup_failed_captures(self, days: int = 7) -> dict:
-        """
-        Clean up images from failed captures (status='failed') older than X days.
+    def __init__(
+        self,
+        retention_days: Optional[int] = None,
+        batch_size: Optional[int] = None,
+    ):
+        """Initialize retention policy enforcer.
 
         Args:
-            days: Age threshold in days
-
-        Returns:
-            Dictionary with stats
+            retention_days: Override for settings.IMAGE_RETENTION_DAYS (1-365).
+            batch_size: Override for settings.IMAGE_RETENTION_BATCH_SIZE (1-1000).
         """
-        logger.info(f"Cleaning up failed captures older than {days} days...")
+        self.storage_manager = get_storage_manager()
+        configured_days = (
+            retention_days
+            if retention_days is not None
+            else settings.IMAGE_RETENTION_DAYS
+        )
+        configured_batch = (
+            batch_size
+            if batch_size is not None
+            else settings.IMAGE_RETENTION_BATCH_SIZE
+        )
+        self.retention_days = _clamp(
+            configured_days, MIN_RETENTION_DAYS, MAX_RETENTION_DAYS
+        )
+        self.batch_size = _clamp(configured_batch, MIN_BATCH_SIZE, MAX_BATCH_SIZE)
 
-        db = SessionLocal()
-        deleted_count = 0
+        logger.info(
+            "Retention policy enforcer initialized",
+            extra={
+                "retention_days": self.retention_days,
+                "batch_size": self.batch_size,
+            },
+        )
+
+    # -- shared plumbing ---------------------------------------------------
+
+    def _new_result(self, cutoff: datetime, dry_run: bool) -> dict:
+        result = {
+            "success": True,
+            "dry_run": dry_run,
+            "skipped": False,
+            "cutoff": cutoff.isoformat(),
+            "scanned": 0,
+            "purged": 0,
+            "missing": 0,
+            "errors": 0,
+            "freed_mb": 0.0,
+            "batches": 0,
+            "duration_ms": 0,
+        }
+        if dry_run:
+            result["would_purge"] = 0
+        return result
+
+    def _purge_captures(
+        self,
+        db: Session,
+        query,
+        result: dict,
+        dry_run: bool,
+    ) -> None:
+        """Purge files for the captures matched by ``query``.
+
+        Commits once per batch. On a commit failure the current batch is rolled
+        back, ``result`` is marked failed, and earlier committed batches stay
+        committed. Returns None; inspect ``result``.
+        """
         freed_bytes = 0
-        errors = 0
+
+        if dry_run:
+            offset = 0
+            while True:
+                rows = query.limit(self.batch_size).offset(offset).all()
+                if not rows:
+                    break
+                result["batches"] += 1
+                for capture in rows:
+                    result["scanned"] += 1
+                    if not self.storage_manager.is_image_path_safe(capture.image_path):
+                        result["errors"] += 1
+                        continue
+                    result["would_purge"] += 1
+                    freed_bytes += self.storage_manager.get_image_size(
+                        capture.image_path
+                    )
+                offset += len(rows)
+            result["freed_mb"] = freed_bytes / (1024 * 1024)
+            return
+
+        while True:
+            rows = query.limit(self.batch_size).all()
+            if not rows:
+                break
+
+            result["batches"] += 1
+            result["scanned"] += len(rows)
+            progressed = 0
+
+            for capture in rows:
+                image_path = capture.image_path
+                if not self.storage_manager.is_image_path_safe(image_path):
+                    result["errors"] += 1
+                    logger.warning(
+                        "Refusing unsafe retention path",
+                        extra={"capture_id": capture.id, "image_path": image_path},
+                    )
+                    continue
+                try:
+                    size = self.storage_manager.get_image_size(image_path)
+                    deleted = self.storage_manager.delete_image(image_path)
+                except Exception as exc:
+                    result["errors"] += 1
+                    logger.error(
+                        "Failed to purge capture image",
+                        extra={"capture_id": capture.id, "error": str(exc)},
+                    )
+                    continue
+
+                if deleted:
+                    result["purged"] += 1
+                    freed_bytes += size
+                elif size == 0:
+                    # File already gone: keep the row, mark it purged.
+                    result["missing"] += 1
+                else:
+                    result["errors"] += 1
+                    continue
+
+                capture.image_path = None
+                capture.image_purged_at = _utcnow()
+                progressed += 1
+
+            try:
+                db.commit()
+            except Exception as exc:
+                db.rollback()
+                result["success"] = False
+                result["error"] = str(exc)
+                result["freed_mb"] = freed_bytes / (1024 * 1024)
+                logger.exception("Retention batch commit failed")
+                return
+
+            # Rows that errored keep their path and would be selected again;
+            # stop when a whole batch made no progress to avoid an infinite loop.
+            if progressed == 0 or len(rows) < self.batch_size:
+                break
+
+        result["freed_mb"] = freed_bytes / (1024 * 1024)
+
+    def _run(
+        self,
+        cutoff: datetime,
+        build_query,
+        action: str,
+        dry_run: bool,
+    ) -> dict:
+        start = time.monotonic()
+        result = self._new_result(cutoff, dry_run)
+        db = None
+        lock = None
 
         try:
-            cutoff_date = datetime.utcnow() - timedelta(days=days)
+            db = SessionLocal()
+            lock = _RetentionLock(db, self.storage_manager.storage_path)
+            if not lock.acquire():
+                result.update({"skipped": True, "reason": "already_running"})
+                logger.info(
+                    "Retention run skipped; lock held",
+                    extra={"action": action, "reason": "already_running"},
+                )
+                return result
 
-            # Find failed captures older than threshold
-            failed_captures = (
+            self._purge_captures(db, build_query(db), result, dry_run)
+
+        except Exception as exc:
+            result["success"] = False
+            result["error"] = str(exc)
+            logger.exception("Retention run failed", extra={"action": action})
+        finally:
+            if lock is not None:
+                lock.release()
+            if db is not None:
+                db.close()
+            result["duration_ms"] = int((time.monotonic() - start) * 1000)
+            logger.info(
+                "Retention run finished",
+                extra={
+                    "action": action,
+                    "dry_run": dry_run,
+                    "counts": {
+                        "captures": {
+                            "scanned": result["scanned"],
+                            "purged": result["purged"],
+                            "missing": result["missing"],
+                        }
+                    },
+                    "errors": result["errors"],
+                    "batches": result["batches"],
+                    "duration_ms": result["duration_ms"],
+                },
+            )
+
+        return result
+
+    # -- public API ---------------------------------------------------------
+
+    def enforce_retention(self, dry_run: bool = False) -> dict:
+        """Purge image files for captures older than the retention window."""
+        cutoff = _utcnow() - timedelta(days=self.retention_days)
+
+        def build_query(db: Session):
+            return (
+                db.query(Capture)
+                .filter(
+                    Capture.captured_at < cutoff,
+                    Capture.image_path.isnot(None),
+                )
+                .order_by(Capture.captured_at.asc(), Capture.id.asc())
+            )
+
+        return self._run(cutoff, build_query, "enforce_retention", dry_run)
+
+    def cleanup_failed_captures(self, days: int = 7, dry_run: bool = False) -> dict:
+        """Purge image files from failed captures older than ``days``."""
+        days = _clamp(days, MIN_RETENTION_DAYS, MAX_RETENTION_DAYS)
+        cutoff = _utcnow() - timedelta(days=days)
+
+        def build_query(db: Session):
+            return (
                 db.query(Capture)
                 .filter(
                     Capture.status == "failed",
-                    Capture.created_at < cutoff_date,
+                    Capture.created_at < cutoff,
+                    Capture.image_path.isnot(None),
                 )
-                .all()
+                .order_by(Capture.created_at.asc(), Capture.id.asc())
             )
 
-            logger.info(f"Found {len(failed_captures)} failed captures to clean")
+        return self._run(cutoff, build_query, "cleanup_failed_captures", dry_run)
 
-            for capture in failed_captures:
-                try:
-                    if capture.image_path:
-                        image_size = self.storage_manager.get_image_size(
-                            capture.image_path
-                        )
-                        if self.storage_manager.delete_image(capture.image_path):
-                            freed_bytes += image_size
-                            deleted_count += 1
-
-                        capture.image_path = None
-                        db.add(capture)
-
-                except Exception as e:
-                    logger.error(f"Error cleaning capture {capture.id}: {str(e)}")
-                    errors += 1
-                    continue
-
-            if deleted_count > 0:
-                db.commit()
-
-            freed_mb = freed_bytes / (1024 * 1024)
-
-            logger.info(
-                f"Failed capture cleanup complete: "
-                f"{deleted_count} images deleted, {freed_mb:.2f} MB freed"
-            )
-
-            return {
-                "success": True,
-                "deleted_count": deleted_count,
-                "freed_mb": freed_mb,
-                "errors": errors,
-            }
-
-        except Exception as e:
-            logger.exception(f"Error cleaning failed captures: {str(e)}")
-            return {
-                "success": False,
-                "deleted_count": deleted_count,
-                "freed_mb": freed_bytes / (1024 * 1024),
-                "errors": errors + 1,
-                "error": str(e),
-            }
-
-        finally:
-            db.close()
-
-    def check_storage_quota(self, max_storage_mb: int = 5000) -> dict:
-        """
-        Check if storage usage exceeds quota and clean up if needed.
-
-        Args:
-            max_storage_mb: Maximum storage in MB
-
-        Returns:
-            Dictionary with stats and cleanup result
-        """
+    def check_storage_quota(self, max_storage_mb: Optional[int] = None) -> dict:
+        """Check storage usage and run retention when over quota."""
+        if max_storage_mb is None:
+            max_storage_mb = settings.MAX_STORAGE_MB
         logger.info(f"Checking storage quota (limit: {max_storage_mb} MB)...")
 
-        # Get current storage stats
         stats = self.storage_manager.get_storage_stats()
         current_size_mb = stats["total_size_mb"]
 
-        logger.info(f"Current storage: {current_size_mb:.2f} MB / {max_storage_mb} MB")
+        logger.info(
+            f"Current storage: {current_size_mb:.2f} MB / {max_storage_mb} MB"
+        )
 
         if current_size_mb <= max_storage_mb:
             return {
@@ -215,11 +354,9 @@ class RetentionPolicyEnforcer:
                 "cleanup_needed": False,
             }
 
-        # Over quota - trigger cleanup
-        logger.warning(f"Storage over quota! Cleaning up...")
+        logger.warning("Storage over quota! Cleaning up...")
         cleanup_result = self.enforce_retention()
 
-        # Get new stats
         new_stats = self.storage_manager.get_storage_stats()
         new_size_mb = new_stats["total_size_mb"]
 
