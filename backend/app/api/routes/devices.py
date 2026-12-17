@@ -1,14 +1,23 @@
 """Device management endpoints for pantry cameras."""
 
 import logging
-from typing import List, Optional
+from typing import List, Literal, Optional
 from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, HTTPException, Depends, Query
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
-from app.db.models import Device, Capture, InventoryEvent
+from app.db.models import (
+    Device,
+    Capture,
+    InventoryEvent,
+    InventoryReview,
+    Observation,
+    Zone,
+    ZoneDetection,
+    ZonePattern,
+)
 from app.models.schemas import (
     DeviceResponse,
     DeviceCreate,
@@ -16,17 +25,21 @@ from app.models.schemas import (
     DeviceHealthResponse,
     DeviceListResponse,
 )
+from app.services.storage import get_storage_manager
 from app.auth import TokenManager
 from app.exceptions import DeviceNotFoundError
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
+# Capture statuses accepted by GET /devices/{id}/captures?status=
+CaptureStatus = Literal["stored", "analyzing", "complete", "failed"]
+
 
 @router.get("/devices", response_model=DeviceListResponse)
 async def list_devices(
     skip: int = Query(0, ge=0),
-    limit: int = Query(100, ge=1, le=1000),
+    limit: int = Query(100, ge=1, le=100),
     db: Session = Depends(get_db),
 ):
     """
@@ -34,7 +47,7 @@ async def list_devices(
 
     Query Parameters:
     - skip: Number of devices to skip (default: 0)
-    - limit: Maximum devices to return (default: 100, max: 1000)
+    - limit: Maximum devices to return (default: 100, max: 100)
     """
     logger.info(f"Listing devices (skip={skip}, limit={limit})")
 
@@ -284,7 +297,6 @@ async def update_device(
 
     Request Body (all optional):
     - name: Update device name
-    - enabled: Enable/disable device
 
     Returns:
     - Updated DeviceResponse
@@ -328,45 +340,165 @@ async def update_device(
 @router.delete("/devices/{device_id}")
 async def delete_device(
     device_id: str,
+    force: bool = Query(
+        False,
+        description="Also delete the device's captures, zones and dependent rows",
+    ),
     db: Session = Depends(get_db),
 ):
     """
-    Deregister a device and optionally delete its data.
+    Deregister a device.
 
     Path Parameters:
     - device_id: The unique device identifier
 
-    Returns:
-    - Success message
+    Query Parameters:
+    - force: When true, also delete the device's captures, zones and every row
+      that depends on them (default: false)
 
-    Note: This removes the device from the registry. Associated captures and data
-    can be configured to remain in the database for historical analysis.
+    Returns:
+    - Success message; with ``force=true`` a ``deleted`` count per entity
+
+    Notes:
+    - Without ``force``, a device that still has captures or zones is refused
+      with 409 and the stable ``DEVICE_HAS_DEPENDENTS:`` detail token.
+    - ``force=true`` runs in one transaction: dependent rows are removed first,
+      then the device; image files are deleted only after the commit succeeds.
     """
-    logger.info(f"Deleting device: {device_id}")
+    logger.info(f"Deleting device: {device_id} (force={force})")
 
     device = db.query(Device).filter_by(id=device_id).first()
     if not device:
         raise HTTPException(status_code=404, detail=f"Device {device_id} not found")
 
+    capture_ids = [
+        row[0] for row in db.query(Capture.id).filter(Capture.device_id == device.id).all()
+    ]
+    zone_ids = [row[0] for row in db.query(Zone.id).filter(Zone.device_id == device.id).all()]
+
+    if (capture_ids or zone_ids) and not force:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"DEVICE_HAS_DEPENDENTS: device '{device_id}' has "
+                f"{len(capture_ids)} captures and {len(zone_ids)} zones; "
+                "retry with ?force=true"
+            ),
+        )
+
     device_name = device.name
 
-    # Delete device
-    db.delete(device)
-    db.commit()
+    if not force:
+        db.delete(device)
+        db.commit()
+        logger.info(f"Deleted device: {device_id}")
+        return {
+            "success": True,
+            "message": f"Device '{device_name}' ({device_id}) has been deregistered",
+        }
 
-    logger.info(f"Deleted device: {device_id}")
+    image_paths = (
+        [
+            row[0]
+            for row in db.query(Capture.image_path)
+            .filter(Capture.id.in_(capture_ids))
+            .all()
+        ]
+        if capture_ids
+        else []
+    )
 
-    return {
-        "success": True,
-        "message": f"Device '{device_name}' ({device_id}) has been deregistered",
+    # `vision_results` counts Observation rows: this app stores vision output in
+    # `observations` (there is no `vision_results` table).
+    deleted = {
+        "device": 1,
+        "captures": len(capture_ids),
+        "vision_results": 0,
+        "zones": len(zone_ids),
+        "zone_patterns": 0,
+        "zone_detections": 0,
+        "inventory_reviews": 0,
+        "inventory_events_unlinked": 0,
+        "images": 0,
     }
+
+    try:
+        if capture_ids:
+            observation_ids = [
+                row[0]
+                for row in db.query(Observation.id)
+                .filter(Observation.capture_id.in_(capture_ids))
+                .all()
+            ]
+            if observation_ids:
+                deleted["zone_detections"] += (
+                    db.query(ZoneDetection)
+                    .filter(ZoneDetection.observation_id.in_(observation_ids))
+                    .delete(synchronize_session=False)
+                )
+            deleted["vision_results"] = (
+                db.query(Observation)
+                .filter(Observation.capture_id.in_(capture_ids))
+                .delete(synchronize_session=False)
+            )
+            deleted["inventory_reviews"] = (
+                db.query(InventoryReview)
+                .filter(InventoryReview.capture_id.in_(capture_ids))
+                .delete(synchronize_session=False)
+            )
+            deleted["inventory_events_unlinked"] = (
+                db.query(InventoryEvent)
+                .filter(InventoryEvent.capture_id.in_(capture_ids))
+                .update({InventoryEvent.capture_id: None}, synchronize_session=False)
+            )
+            db.query(Capture).filter(Capture.id.in_(capture_ids)).delete(
+                synchronize_session=False
+            )
+
+        if zone_ids:
+            deleted["zone_detections"] += (
+                db.query(ZoneDetection)
+                .filter(ZoneDetection.zone_id.in_(zone_ids))
+                .delete(synchronize_session=False)
+            )
+            deleted["zone_patterns"] = (
+                db.query(ZonePattern)
+                .filter(ZonePattern.zone_id.in_(zone_ids))
+                .delete(synchronize_session=False)
+            )
+            db.query(Zone).filter(Zone.id.in_(zone_ids)).delete(
+                synchronize_session=False
+            )
+
+        db.delete(device)
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception(f"Forced delete of device {device_id} failed; rolled back")
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to delete device; no changes were committed",
+        )
+
+    # Files are not transactional: only remove them once the rows are committed.
+    storage = get_storage_manager()
+    for image_path in image_paths:
+        if image_path and storage.delete_image(image_path):
+            deleted["images"] += 1
+
+    logger.info(
+        "Force-deleted device",
+        extra={"device_id": device_id, "deleted": deleted},
+    )
+
+    return {"success": True, "deleted": deleted}
 
 
 @router.get("/devices/{device_id}/captures")
 async def get_device_captures(
     device_id: str,
     days: int = Query(7, ge=1, le=90),
-    status: Optional[str] = Query(None),
+    status: Optional[CaptureStatus] = Query(None),
     db: Session = Depends(get_db),
 ):
     """
