@@ -161,7 +161,12 @@ def process_pending_captures(self) -> dict:
 @celery_app.task(bind=True, base=DatabaseTask, max_retries=settings.MAX_RETRIES)
 def enforce_image_retention(self) -> dict:
     """Periodic task: enforce image retention policy (delete images older than IMAGE_RETENTION_DAYS)."""
+    from app.config import settings as app_settings
     from app.workers.retention import get_retention_enforcer
+
+    if not app_settings.ENABLE_IMAGE_RETENTION:
+        logger.info("Image retention disabled; skipping scheduled run")
+        return {"skipped": True}
 
     logger.info("Running scheduled image retention enforcement")
     try:

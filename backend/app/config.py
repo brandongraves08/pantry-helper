@@ -74,7 +74,13 @@ class Settings(BaseSettings):
 
     # Storage Configuration
     STORAGE_PATH: str = os.getenv("STORAGE_PATH", "./storage")
+    ENABLE_IMAGE_RETENTION: bool = (
+        os.getenv("ENABLE_IMAGE_RETENTION", "true").lower() == "true"
+    )
     IMAGE_RETENTION_DAYS: int = int(os.getenv("IMAGE_RETENTION_DAYS", "30"))
+    IMAGE_RETENTION_BATCH_SIZE: int = int(
+        os.getenv("IMAGE_RETENTION_BATCH_SIZE", "200")
+    )
     MAX_STORAGE_MB: int = int(os.getenv("MAX_STORAGE_MB", "5000"))
 
     # Logging Configuration

@@ -281,8 +281,34 @@ docker compose logs web --tail=50
 | `VISION_MIN_CONFIDENCE` | `0.7` | Min confidence for auto-add to inventory |
 | `VISION_MIN_SCENE_CONFIDENCE` | `0.3` | Min scene quality for auto-add |
 | `LOG_LEVEL` | `WARNING` | Python log level |
-| `IMAGE_RETENTION_DAYS` | `30` | Days to keep captured images |
-| `MAX_STORAGE_MB` | `5000` | Max storage for images |
+| `ENABLE_IMAGE_RETENTION` | `true` | Set `false` to make the scheduled retention task a no-op |
+| `IMAGE_RETENTION_DAYS` | `30` | Days to keep captured images (1–365, strict cutoff) |
+| `IMAGE_RETENTION_BATCH_SIZE` | `200` | Captures loaded/committed per retention batch (1–1000) |
+| `MAX_STORAGE_MB` | `5000` | Max storage for images; over-quota runs retention |
+
+### Image Retention / Cleanup
+
+Retention deletes image **files** only. Capture rows are kept for audit:
+`image_path` becomes `NULL` and `image_purged_at` records when the file was
+removed (migration `012` made `image_path` nullable). The query only touches
+captures with `captured_at < now - IMAGE_RETENTION_DAYS` and a non-NULL
+`image_path`, commits once per batch, and takes a non-blocking run lock
+(`<STORAGE_PATH>/.retention.lock`, or a PostgreSQL advisory lock). A second
+concurrent run returns `{"skipped": true, "reason": "already_running"}`.
+
+Invoke manually from `backend/` (dry-run first; no cron installation needed):
+
+```bash
+# Dry run: report what would be purged, write nothing
+./venv/bin/python -c "from app.workers.retention import RetentionPolicyEnforcer; print(RetentionPolicyEnforcer().enforce_retention(dry_run=True))"
+
+# Real run
+./venv/bin/python -c "from app.workers.retention import RetentionPolicyEnforcer; print(RetentionPolicyEnforcer().enforce_retention())"
+
+# Failed-capture cleanup (default 7 days) and orphaned files
+./venv/bin/python -c "from app.workers.retention import RetentionPolicyEnforcer; print(RetentionPolicyEnforcer().cleanup_failed_captures(days=7, dry_run=True))"
+./venv/bin/python -c "from app.services.storage import get_storage_manager; print(get_storage_manager().cleanup_orphaned_images(dry_run=True))"
+```
 
 ### Vision Confidence Bands
 | Confidence | Meaning | Action |
