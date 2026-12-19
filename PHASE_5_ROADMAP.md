@@ -154,11 +154,11 @@ GET  /v1/admin/workers         # Worker status
 
 | Component | File | Lines | Status |
 |-----------|------|-------|--------|
-| Device API | `devices.py` | 150 | TODO |
-| Retention Service | `storage.py` | 100 | TODO |
-| Cleanup Job | `retention.py` | 80 | TODO |
-| Enhanced Admin | `admin.py` | +80 | TODO |
-| Tests | `test_devices.py` | 150 | TODO |
+| Device API | `devices.py` | 150 | DONE |
+| Retention Service | `storage.py` | 100 | DONE |
+| Cleanup Job | `retention.py` | 80 | DONE |
+| Enhanced Admin | `admin.py` | +80 | DONE |
+| Tests | `test_devices.py` | 150 | DONE |
 | **Total** | | **560** | |
 
 ---

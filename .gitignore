@@ -97,3 +97,6 @@ Thumbs.db
 .dmypy.json
 dmypy.json
 ops/shopping.env
+
+# Local studio/tooling artifacts
+.studio/
