@@ -5,10 +5,14 @@ import { MemoryRouter } from 'react-router-dom';
 import App from '../App';
 import * as api from '../api/client';
 
-vi.mock('../api/client', () => ({
-  checkHealth: vi.fn(),
-  listGear: vi.fn(),
-}));
+vi.mock('../api/client', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    checkHealth: vi.fn(),
+    listGear: vi.fn(),
+  };
+});
 
 describe('Settings and Household inert-control fixes', () => {
   beforeEach(() => {

@@ -1,11 +1,48 @@
 import { useState } from 'react';
 import { Settings, Server, Database, Bell, Shield, Key } from 'lucide-react';
-import { checkHealth } from '../api/client';
+import {
+  checkHealth,
+  getApiBaseUrl,
+  getStoredApiBaseUrl,
+  getStoredDefaultDeviceId,
+  sanitizeApiBaseUrl,
+  setStoredApiBaseUrl,
+  setStoredDefaultDeviceId,
+} from '../api/client';
 
 export default function SettingsPage() {
-  const [apiUrl, setApiUrl] = useState(import.meta.env.VITE_API_URL || window.location.origin);
-  const [deviceId, setDeviceId] = useState('pantry-cam-001');
+  const buildDefaultApiUrl = import.meta.env.VITE_API_URL || window.location.origin;
+  const [apiUrl, setApiUrl] = useState(() => getStoredApiBaseUrl() || buildDefaultApiUrl);
+  const [deviceId, setDeviceId] = useState(() => getStoredDefaultDeviceId());
   const [connectionStatus, setConnectionStatus] = useState({ state: 'idle', message: '' });
+  const [saveStatus, setSaveStatus] = useState({ state: 'idle', message: '' });
+
+  const handleSave = () => {
+    try {
+      const savedUrl = setStoredApiBaseUrl(apiUrl);
+      const savedDeviceId = setStoredDefaultDeviceId(deviceId);
+      setApiUrl(savedUrl || buildDefaultApiUrl);
+      setDeviceId(savedDeviceId);
+      setSaveStatus({
+        state: 'success',
+        message: `Saved. API requests now use ${getApiBaseUrl() || 'the same origin'}.`,
+      });
+    } catch (err) {
+      setSaveStatus({
+        state: 'error',
+        message: err?.message || 'Could not save settings.',
+      });
+    }
+  };
+
+  const handleResetApiUrl = () => {
+    setStoredApiBaseUrl('');
+    setApiUrl(buildDefaultApiUrl);
+    setSaveStatus({
+      state: 'success',
+      message: `Reset to build default (${buildDefaultApiUrl}).`,
+    });
+  };
 
   const handleTestConnection = async () => {
     setConnectionStatus({ state: 'testing', message: 'Testing connection…' });
@@ -14,7 +51,7 @@ export default function SettingsPage() {
       const statusLabel = data?.status || 'ok';
       setConnectionStatus({
         state: 'success',
-        message: `Connected (${statusLabel}). The test uses the app's configured API endpoint.`,
+        message: `Connected (${statusLabel}) via ${getApiBaseUrl() || 'same origin'}.`,
       });
     } catch (err) {
       const detail = err?.response?.data?.detail || err?.message || 'Unknown error';
@@ -40,50 +77,88 @@ export default function SettingsPage() {
 
         <div className="space-y-4">
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
+            <label htmlFor="settings-api-url" className="block text-sm font-medium text-gray-700 mb-1">
               API Base URL
             </label>
             <input
+              id="settings-api-url"
               type="text"
               value={apiUrl}
               onChange={(e) => setApiUrl(e.target.value)}
+              placeholder={buildDefaultApiUrl}
               className="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
             <p className="text-sm text-gray-500 mt-1">
-              Backend server endpoint
+              Backend server endpoint. Saved locally in this browser and used for API requests.
+              Leave blank to use the build default (<code className="bg-gray-100 px-1 rounded">{buildDefaultApiUrl}</code>).
             </p>
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Device ID
+            <label htmlFor="settings-device-id" className="block text-sm font-medium text-gray-700 mb-1">
+              Default Device ID
             </label>
             <input
+              id="settings-device-id"
               type="text"
               value={deviceId}
               onChange={(e) => setDeviceId(e.target.value)}
+              placeholder="e.g. pantry-cam-001"
               className="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
             <p className="text-sm text-gray-500 mt-1">
-              Default device for captures
+              Saved locally and preselected when uploading captures on this device.
             </p>
           </div>
 
           <div className="pt-4 border-t space-y-3">
-            <button
-              type="button"
-              onClick={handleTestConnection}
-              disabled={connectionStatus.state === 'testing'}
-              className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {connectionStatus.state === 'testing' ? 'Testing…' : 'Test Connection'}
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={handleSave}
+                className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700"
+              >
+                Save settings
+              </button>
+              <button
+                type="button"
+                onClick={handleResetApiUrl}
+                className="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200"
+              >
+                Reset API URL to default
+              </button>
+              <button
+                type="button"
+                onClick={handleTestConnection}
+                disabled={connectionStatus.state === 'testing'}
+                className="px-4 py-2 text-sm font-medium text-blue-700 bg-blue-50 rounded-lg hover:bg-blue-100 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {connectionStatus.state === 'testing' ? 'Testing…' : 'Test Connection'}
+              </button>
+            </div>
             <p className="text-xs text-gray-500">
-              Uses the configured app API endpoint (<code className="bg-gray-100 px-1 rounded">VITE_API_URL</code> / current origin). Editing the URL field does not change the running app&apos;s API target yet.
+              Test Connection uses the currently active API endpoint (the saved setting, or the build default).
+              Saving a new URL re-points API requests immediately.
             </p>
+            {saveStatus.message && (
+              <p
+                role="status"
+                aria-label="Settings save status"
+                className={`text-sm ${
+                  saveStatus.state === 'success'
+                    ? 'text-green-700'
+                    : saveStatus.state === 'error'
+                      ? 'text-red-700'
+                      : 'text-gray-600'
+                }`}
+              >
+                {saveStatus.message}
+              </p>
+            )}
             {connectionStatus.message && (
               <p
                 role="status"
+                aria-label="Connection test status"
                 className={`text-sm ${
                   connectionStatus.state === 'success'
                     ? 'text-green-700'
