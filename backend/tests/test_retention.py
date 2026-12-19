@@ -206,18 +206,26 @@ def test_missing_file_is_marked_purged_and_counted_missing(
 # --- RET-AC-6: per-file failure --------------------------------------------
 
 
-def test_file_deletion_error_keeps_that_capture_and_purges_others(
+def test_delete_error_does_not_mark_capture_purged(
     db, device, db_factory, tmp_storage, monkeypatch
 ):
-    make_capture(db, "boom", timedelta(days=RETENTION_DAYS + 1))
-    make_capture(db, "fine", timedelta(days=RETENTION_DAYS + 2))
+    """A real delete/stat failure must not mark the capture purged.
+
+    Regression: storage.delete_image()/get_image_size() used to swallow
+    unexpected OS errors and return False/0, which made the worker treat a
+    permission/IO failure as 'file already gone' and null out image_path.
+    """
+    make_capture(db, "perm", timedelta(days=RETENTION_DAYS + 1))
+    make_capture(db, "ok", timedelta(days=RETENTION_DAYS + 2))
     manager = get_storage_manager()
     real_delete = manager.delete_image
 
-    def flaky_delete(path):
-        if path.endswith("boom.jpg"):
-            raise OSError("disk on fire")
-        return real_delete(path)
+    def flaky_delete(path, *, raise_on_error=False):
+        if path.endswith("perm.jpg"):
+            if raise_on_error:
+                raise PermissionError("permission denied")
+            return False
+        return real_delete(path, raise_on_error=raise_on_error)
 
     monkeypatch.setattr(manager, "delete_image", flaky_delete)
 
@@ -225,8 +233,46 @@ def test_file_deletion_error_keeps_that_capture_and_purges_others(
 
     assert result["errors"] == 1
     assert result["purged"] == 1
-    assert get_capture(db, "boom").image_path == "images/boom.jpg"
-    assert get_capture(db, "fine").image_path is None
+    assert result["missing"] == 0
+
+    perm = get_capture(db, "perm")
+    assert perm.image_path == "images/perm.jpg"
+    assert perm.image_purged_at is None
+    assert image_file("perm").exists()
+
+    ok = get_capture(db, "ok")
+    assert ok.image_path is None
+    assert ok.image_purged_at is not None
+    assert not image_file("ok").exists()
+
+
+def test_stat_error_does_not_mark_capture_purged(
+    db, device, db_factory, tmp_storage, monkeypatch
+):
+    """A stat() failure must not make retention treat an existing file as missing."""
+    make_capture(db, "nostat", timedelta(days=RETENTION_DAYS + 1))
+    manager = get_storage_manager()
+    real_size = manager.get_image_size
+
+    def flaky_size(path, *, raise_on_error=False):
+        if path.endswith("nostat.jpg"):
+            if raise_on_error:
+                raise PermissionError("stat denied")
+            return 0
+        return real_size(path, raise_on_error=raise_on_error)
+
+    monkeypatch.setattr(manager, "get_image_size", flaky_size)
+
+    result = RetentionPolicyEnforcer(retention_days=RETENTION_DAYS).enforce_retention()
+
+    assert result["errors"] == 1
+    assert result["purged"] == 0
+    assert result["missing"] == 0
+
+    row = get_capture(db, "nostat")
+    assert row.image_path == "images/nostat.jpg"
+    assert row.image_purged_at is None
+    assert image_file("nostat").exists()
 
 
 # --- RET-AC-7: batch commit failure ----------------------------------------

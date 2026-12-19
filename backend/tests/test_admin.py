@@ -464,6 +464,38 @@ def test_cleanup_restores_retention_days_on_error(client, db, modern_enforcer):
     assert modern_enforcer.retention_days == 30
 
 
+def test_cleanup_does_not_mutate_shared_enforcer_singleton(client, db, modern_enforcer):
+    """Regression: cleanup must not mutate the process-global retention enforcer.
+
+    The scheduled Celery retention task and quota checks use the same singleton;
+    mutating retention_days on it races across concurrent requests.
+    """
+    sentinel = modern_enforcer
+    original_days = sentinel.retention_days
+
+    resp = client.post("/v1/admin/storage/cleanup?days=7&dry_run=true")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["dry_run"] is True
+
+    # The singleton object must be unchanged.
+    assert sentinel.retention_days == original_days == 30
+    # But the actual run must have used the requested override.
+    assert sentinel.calls[-1] == (
+        "enforce_retention",
+        {"dry_run": True, "days": 7},
+    )
+
+    # A second request with a different override must not see or leak state.
+    resp2 = client.post("/v1/admin/storage/cleanup?days=14&dry_run=true")
+    assert resp2.status_code == 200
+    assert sentinel.retention_days == 30
+    assert sentinel.calls[-1] == (
+        "enforce_retention",
+        {"dry_run": True, "days": 14},
+    )
+
+
 def test_cleanup_dry_run_refused_when_service_lacks_support(
     client, db, legacy_enforcer
 ):
