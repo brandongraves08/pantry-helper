@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from typing import Optional, List
 from datetime import datetime, date
 
@@ -29,7 +29,7 @@ class CaptureDetail(BaseModel):
     captured_at: datetime
     status: str
     error_message: Optional[str] = None
-    image_path: str
+    image_path: Optional[str] = None
 
     latest_observation: Optional[dict] = None
 
@@ -374,15 +374,33 @@ class RecipeSuggestResponse(BaseModel):
 class DeviceCreate(BaseModel):
     """Request to create a new device"""
 
-    name: str
-    device_id: Optional[str] = None  # Auto-generated if not provided
+    name: str = Field(..., min_length=1, max_length=100)
+    # Optional; auto-generated when omitted. Constrained because device_id is
+    # interpolated into image filenames ({device_id}_{capture_id}.jpg), so
+    # "/", ".." or whitespace would be a path-traversal hazard.
+    device_id: Optional[str] = Field(
+        None, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+    )
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _strip_name(cls, value):
+        return value.strip() if isinstance(value, str) else value
 
 
 class DeviceUpdate(BaseModel):
     """Request to update device settings"""
 
-    name: Optional[str] = None
-    enabled: Optional[bool] = None
+    # Reject unknown fields (notably the removed `enabled`, which the Device
+    # model has no column for and used to be silently ignored).
+    model_config = ConfigDict(extra="forbid")
+
+    name: Optional[str] = Field(None, min_length=1, max_length=100)
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _strip_name(cls, value):
+        return value.strip() if isinstance(value, str) else value
 
 
 class DeviceResponse(BaseModel):

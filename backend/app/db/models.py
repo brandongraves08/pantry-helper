@@ -38,7 +38,8 @@ class Capture(Base):
     device_id = Column(String, ForeignKey("devices.id"), nullable=False, index=True)
     trigger_type = Column(String, nullable=False)  # door, light, timer, manual
     captured_at = Column(DateTime(timezone=True), nullable=False)
-    image_path = Column(String, nullable=False)
+    image_path = Column(String, nullable=True)
+    image_purged_at = Column(DateTime(timezone=True), nullable=True)
     battery_v = Column(Float, nullable=True)
     rssi = Column(Integer, nullable=True)
     status = Column(

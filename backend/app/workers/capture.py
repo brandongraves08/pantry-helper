@@ -51,6 +51,15 @@ class CaptureProcessor:
             db.commit()
 
             image_path = capture.image_path
+            if not image_path:
+                logger.error(
+                    "Capture image already purged",
+                    extra={"capture_id": capture_id},
+                )
+                capture.status = "failed"
+                capture.error_message = "Image already purged by retention"
+                db.commit()
+                return False
             if not os.path.isabs(image_path):
                 from app.services.storage import get_storage_manager
 
