@@ -8,12 +8,18 @@ import * as api from '../api/client';
 vi.mock('../api/client', () => ({
   checkHealth: vi.fn(),
   listGear: vi.fn(),
+  listMembers: vi.fn(),
+  createMember: vi.fn(),
+  updateMember: vi.fn(),
 }));
 
 describe('Settings and Household inert-control fixes', () => {
   beforeEach(() => {
     api.checkHealth.mockReset();
     api.listGear.mockResolvedValue({ items: [], total: 0 });
+    api.listMembers.mockReset();
+    api.createMember.mockReset();
+    api.updateMember.mockReset();
   });
   afterEach(() => {
     cleanup();
@@ -55,26 +61,36 @@ describe('Settings and Household inert-control fixes', () => {
     expect(screen.getByRole('status')).toHaveTextContent(/network down/i);
   });
 
-  it('Household Edit member control is explicitly not an inert no-op', async () => {
-    // Render the Household page directly via App route
-    // Household uses listMembers which falls back to a default member on error;
-    // we don't mock it so the catch path renders the default Brandon member.
+  it('Household Edit member control opens a real editor (not an inert no-op)', async () => {
+    const user = userEvent.setup();
+    api.listMembers.mockResolvedValue([
+      { id: 'm1', name: 'Brandon', relationship: 'self', birth_date: null, is_active: true },
+    ]);
+    api.updateMember.mockResolvedValue({
+      id: 'm1',
+      name: 'Brandon',
+      relationship: 'self',
+      birth_date: null,
+      is_active: true,
+    });
+
     render(
       <MemoryRouter initialEntries={['/household']}>
         <App />
       </MemoryRouter>
     );
 
-    // Wait for the member to render (default fallback).
     expect(await screen.findByText('Brandon')).toBeInTheDocument();
 
-    // The control should no longer be an active misleading "Edit" button.
-    // It is either disabled/labeled as coming soon, or opens a real editor.
-    const editButtons = screen.queryAllByRole('button', { name: /^edit$/i });
-    // There should be no plain "Edit" button that looks actionable.
-    expect(editButtons.length).toBe(0);
+    // No more misleading disabled "coming soon" affordance.
+    expect(screen.queryByRole('button', { name: /edit.*coming soon/i })).not.toBeInTheDocument();
 
-    // There should be an honest affordance.
-    expect(screen.getByRole('button', { name: /edit.*coming soon/i })).toBeDisabled();
+    const editButton = screen.getByRole('button', { name: /edit brandon/i });
+    expect(editButton).toBeEnabled();
+    await user.click(editButton);
+
+    // Real editor opens with the member's current values.
+    expect(await screen.findByRole('dialog', { name: /edit brandon/i })).toBeInTheDocument();
+    expect(screen.getByLabelText(/^name/i)).toHaveValue('Brandon');
   });
 });
