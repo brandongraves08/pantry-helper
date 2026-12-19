@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import App from '../App';
 
 const STORAGE_KEY = 'pantry-helper-emergency-plan-v1';
+const PET_STORAGE_KEY = 'pantry-helper-emergency-pet-supplies-v1';
 
 function renderPlan() {
   window.history.replaceState({}, '', '/emergency-plan');
@@ -291,5 +292,106 @@ describe('Emergency Plan', () => {
       'Test a week of cooking and log fuel and water',
       'Favor quick oats, pasta, canned beans, and instant potatoes when fuel is limited',
     ]) expect(safety).toContain(phrase);
+  });
+
+  it('shows a pet supplies form for dogs and cats, food, treats, and medicine', () => {
+    renderPlan();
+    const section = screen.getByRole('heading', { name: /pet supplies/i }).closest('section');
+    expect(section.textContent).toMatch(/track food, treats, and medicines/i);
+    for (const label of ['Pet type', 'Supply type', 'Supply name', 'Amount on hand', 'Target amount', 'Unit', 'Notes (optional)', 'Expiration date (optional)']) {
+      expect(screen.getByLabelText(label)).toBeTruthy();
+    }
+    expect(screen.getByText(/no pet supplies added yet/i)).toBeTruthy();
+    expect(screen.getByLabelText('Pet type').textContent).toMatch(/Dog/);
+    expect(screen.getByLabelText('Pet type').textContent).toMatch(/Cat/);
+    expect(screen.getByLabelText('Supply type').textContent).toMatch(/Food.*Treats.*Medicine/);
+  });
+
+  it('creates, persists, edits, and removes a pet supply without changing checklist progress', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(['food-rice']));
+    const { unmount } = renderPlan();
+    const fill = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    fill('Pet type', 'dog');
+    fill('Supply type', 'food');
+    fill('Supply name', 'Emergency kibble');
+    fill('Amount on hand', '10');
+    fill('Target amount', '20');
+    fill('Unit', 'lb');
+    fill('Notes (optional)', 'Use the regular formula');
+    fill('Expiration date (optional)', '2027-06-01');
+    fireEvent.click(screen.getByRole('button', { name: 'Add supply' }));
+
+    expect(screen.getByText('Emergency kibble')).toBeTruthy();
+    expect(screen.getByText(/10 lb on hand.*20 lb needed/i)).toBeTruthy();
+    expect(JSON.parse(localStorage.getItem(PET_STORAGE_KEY))).toHaveLength(1);
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY))).toEqual(['food-rice']);
+    unmount();
+
+    renderPlan();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Emergency kibble' }));
+    fireEvent.change(screen.getByLabelText('Amount on hand'), { target: { value: '12' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(screen.getByText(/12 lb on hand.*20 lb needed/i)).toBeTruthy();
+    expect(JSON.parse(localStorage.getItem(PET_STORAGE_KEY))[0].amountOnHand).toBe(12);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Emergency kibble' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Emergency kibble' }));
+    expect(screen.getByText(/no pet supplies added yet/i)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Add supply' })).toBeTruthy();
+    expect(JSON.parse(localStorage.getItem(PET_STORAGE_KEY))).toEqual([]);
+  });
+
+  it('rejects blank names, negative or non-numeric amounts, and missing units', () => {
+    renderPlan();
+    const submit = () => fireEvent.submit(screen.getByRole('button', { name: 'Add supply' }).closest('form'));
+    fireEvent.change(screen.getByLabelText('Supply name'), { target: { value: '  ' } });
+    submit();
+    expect(screen.getByRole('alert').textContent).toMatch(/supply name/i);
+    expect(JSON.parse(localStorage.getItem(PET_STORAGE_KEY) || '[]')).toEqual([]);
+
+    fireEvent.change(screen.getByLabelText('Supply name'), { target: { value: 'Medicine' } });
+    fireEvent.change(screen.getByLabelText('Amount on hand'), { target: { value: '-1' } });
+    fireEvent.change(screen.getByLabelText('Target amount'), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText('Unit'), { target: { value: 'tablets' } });
+    submit();
+    expect(screen.getByRole('alert').textContent).toMatch(/non-negative/i);
+
+    fireEvent.change(screen.getByLabelText('Amount on hand'), { target: { value: 'not-a-number' } });
+    submit();
+    expect(screen.getByRole('alert').textContent).toMatch(/non-negative/i);
+
+    fireEvent.change(screen.getByLabelText('Amount on hand'), { target: { value: '1' } });
+    fireEvent.change(screen.getByLabelText('Unit'), { target: { value: '' } });
+    submit();
+    expect(screen.getByRole('alert').textContent).toMatch(/unit/i);
+    expect(JSON.parse(localStorage.getItem(PET_STORAGE_KEY) || '[]')).toEqual([]);
+  });
+
+  it('ignores malformed and wrong-shaped pet data and stays usable when browser storage is unavailable', () => {
+    localStorage.setItem(PET_STORAGE_KEY, '{bad json');
+    const { unmount } = renderPlan();
+    expect(screen.getByText(/no pet supplies added yet/i)).toBeTruthy();
+    unmount();
+
+    localStorage.setItem(PET_STORAGE_KEY, JSON.stringify([{ id: 'incomplete', name: 'No amounts' }]));
+    const { unmount: unmountMalformedShape } = renderPlan();
+    expect(screen.getByText(/no pet supplies added yet/i)).toBeTruthy();
+    unmountMalformedShape();
+
+    const originalGetItem = Storage.prototype.getItem;
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (key) {
+      if (key === PET_STORAGE_KEY) throw new Error('storage unavailable');
+      return originalGetItem.call(this, key);
+    });
+    renderPlan();
+    expect(screen.getByText(/no pet supplies added yet/i)).toBeTruthy();
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('storage unavailable'); });
+    fireEvent.change(screen.getByLabelText('Supply name'), { target: { value: 'Cat treats' } });
+    fireEvent.change(screen.getByLabelText('Amount on hand'), { target: { value: '1' } });
+    fireEvent.change(screen.getByLabelText('Target amount'), { target: { value: '3' } });
+    fireEvent.change(screen.getByLabelText('Unit'), { target: { value: 'bags' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add supply' }));
+    expect(screen.getByText('Cat treats')).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toMatch(/could not save/i);
   });
 });
