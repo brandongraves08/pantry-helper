@@ -1,5 +1,14 @@
 """Pytest configuration and fixtures"""
 
+import os
+import tempfile
+
+# Point the application's default SQLite database at a throwaway file before
+# importing app modules. Otherwise app code that opens its own session (e.g.
+# CaptureProcessor) uses ./pantry.db, and a stale local file without the latest
+# columns makes tests fail with "no such column" instead of testing the code.
+os.environ["DATABASE_URL"] = "sqlite:///" + tempfile.mktemp(suffix="-test.db")
+
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
