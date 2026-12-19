@@ -163,3 +163,54 @@ def test_process_pending_captures(db):
     count = processor.process_pending_captures(limit=5)
     assert isinstance(count, int)
     assert count >= 0
+
+
+def test_process_pending_captures_skips_purged(db, monkeypatch):
+    """Batch task must not queue purged (image_path NULL) captures."""
+    from app.workers import celery_app as celery_mod
+    from app.db import session as db_session
+    from sqlalchemy.orm import sessionmaker
+
+    device = Device(id="dev-purge-batch", name="Test", token_hash="hash-purge")
+    db.add(device)
+    db.flush()
+
+    purged = Capture(
+        id="cap-purged-batch",
+        device_id=device.id,
+        trigger_type="door",
+        captured_at=datetime.fromisoformat("2026-01-15T10:00:00"),
+        image_path=None,
+        status="stored",
+    )
+    ok = Capture(
+        id="cap-ok-batch",
+        device_id=device.id,
+        trigger_type="door",
+        captured_at=datetime.fromisoformat("2026-01-15T10:01:00"),
+        image_path="images/ok.jpg",
+        status="stored",
+    )
+    db.add_all([purged, ok])
+    db.commit()
+
+    # Route task's SessionLocal() to the test DB.
+    monkeypatch.setattr(
+        db_session,
+        "SessionLocal",
+        sessionmaker(bind=db.get_bind(), autocommit=False, autoflush=False),
+    )
+
+    queued = []
+    monkeypatch.setattr(
+        celery_mod.process_image_capture,
+        "delay",
+        lambda capture_id: queued.append(capture_id),
+    )
+
+    result = celery_mod.process_pending_captures.run()
+
+    assert result["status"] == "queued"
+    assert result["queued_count"] == 1
+    assert result["skipped_purged"] == 1
+    assert queued == ["cap-ok-batch"]

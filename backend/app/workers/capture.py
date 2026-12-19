@@ -28,7 +28,23 @@ class CaptureProcessor:
             else:
                 raise
 
-    def process_capture(self, capture_id: str) -> bool:
+    @staticmethod
+    def resolve_image_path(image_path: str) -> str:
+        """Resolve a capture image path to an absolute filesystem path.
+
+        Mirrors the worker's historical behavior: relative paths are resolved
+        against the configured storage root (STORAGE_PATH).
+        """
+        if not image_path:
+            return image_path
+        if not os.path.isabs(image_path):
+            from app.services.storage import get_storage_manager
+
+            mgr = get_storage_manager()
+            return str(mgr.storage_path / image_path)
+        return image_path
+
+    def process_capture(self, capture_id: str, db=None) -> bool:
         from app.db.session import SessionLocal
         from app.db.models import (
             Capture,
@@ -40,7 +56,9 @@ class CaptureProcessor:
 
         logger.info("Starting capture processing", extra={"capture_id": capture_id})
 
-        db = SessionLocal()
+        owns_session = db is None
+        if owns_session:
+            db = SessionLocal()
         try:
             capture = db.query(Capture).filter(Capture.id == capture_id).first()
             if not capture:
@@ -60,11 +78,7 @@ class CaptureProcessor:
                 capture.error_message = "Image already purged by retention"
                 db.commit()
                 return False
-            if not os.path.isabs(image_path):
-                from app.services.storage import get_storage_manager
-
-                mgr = get_storage_manager()
-                image_path = str(mgr.storage_path / image_path)
+            image_path = self.resolve_image_path(image_path)
 
             if not os.path.exists(image_path):
                 logger.error(
@@ -285,7 +299,8 @@ class CaptureProcessor:
             return False
 
         finally:
-            db.close()
+            if owns_session:
+                db.close()
 
     def process_pending_captures(self, limit: int = 50) -> int:
         """Process stored captures synchronously, mainly for maintenance/tests."""

@@ -195,33 +195,35 @@ async def process_capture(
                 status_code=409, detail="Capture image has been purged"
             )
 
-        # Process synchronously
+        # Process synchronously using the same pipeline as the worker so that
+        # inventory side effects, path resolution, and error handling stay in sync.
         try:
-            from app.services.vision import VisionAnalyzer
+            from app.workers.capture import CaptureProcessor
 
-            analyzer = VisionAnalyzer()
-            result = analyzer.analyze_image(capture.image_path)
-
-            # Create observation
-            observation = Observation(
-                capture_id=capture.id,
-                raw_json=(
-                    result.model_dump() if hasattr(result, "model_dump") else result
-                ),
-                scene_confidence=getattr(result, "scene_confidence", None),
+            processor = CaptureProcessor()
+            ok = processor.process_capture(capture_id, db=db)
+            db.refresh(capture)
+            observation = (
+                db.query(Observation)
+                .filter(Observation.capture_id == capture_id)
+                .order_by(Observation.id.desc())
+                .first()
             )
-            db.add(observation)
-            capture.status = STATUS_COMPLETE
-            db.commit()
+            if not ok:
+                detail = capture.error_message or "Capture processing failed"
+                raise HTTPException(status_code=500, detail=detail)
 
             return {
                 "capture_id": capture_id,
-                "observation_id": observation.id,
+                "observation_id": observation.id if observation else None,
                 "status": "completed",
                 "sync": True,
             }
+        except HTTPException:
+            raise
         except Exception as e:
             capture.status = STATUS_FAILED
+            capture.error_message = str(e)
             db.commit()
             logger.error(f"Sync processing failed: {e}")
             raise HTTPException(status_code=500, detail=str(e))
@@ -248,59 +250,53 @@ async def process_pending(
     Args:
         sync: If True, process synchronously; if False, queue batch job
     """
-    pending_query = db.query(Capture).filter(Capture.status == STATUS_STORED)
-    skipped_purged = 0
-    if sync:
-        # A purged capture keeps its row with image_path = NULL. It can never
-        # reach analyze_image, so exclude it from the sync batch and report
-        # how many stored captures were skipped for that reason.
-        pending_query = pending_query.filter(Capture.image_path.isnot(None))
-        skipped_purged = (
-            db.query(Capture)
-            .filter(Capture.status == STATUS_STORED, Capture.image_path.is_(None))
-            .count()
-        )
+    # A purged capture keeps its row with image_path = NULL. It can never be
+    # processed (no image to analyze), so exclude it from both sync and async
+    # batches and report how many stored captures were skipped for that reason.
+    pending_query = db.query(Capture).filter(
+        Capture.status == STATUS_STORED, Capture.image_path.isnot(None)
+    )
+    skipped_purged = (
+        db.query(Capture)
+        .filter(Capture.status == STATUS_STORED, Capture.image_path.is_(None))
+        .count()
+    )
 
     pending = pending_query.limit(limit).all()
 
     if not pending:
-        response = {
+        return {
             "success": True,
             "message": "No pending captures",
             "processed": 0,
+            "skipped_purged": skipped_purged,
             "sync": sync,
         }
-        if sync:
-            response["skipped_purged"] = skipped_purged
-        return response
 
     if sync:
-        # Process synchronously
+        # Process synchronously via the same pipeline as the worker so that
+        # inventory side effects, path resolution, and error handling stay in sync.
         processed = 0
         try:
-            from app.services.vision import VisionAnalyzer
+            from app.workers.capture import CaptureProcessor
 
-            analyzer = VisionAnalyzer()
+            processor = CaptureProcessor()
             for capture in pending:
                 try:
-                    result = analyzer.analyze_image(capture.image_path)
-                    observation = Observation(
-                        capture_id=capture.id,
-                        raw_json=(
-                            result.model_dump()
-                            if hasattr(result, "model_dump")
-                            else result
-                        ),
-                        scene_confidence=getattr(result, "scene_confidence", None),
-                    )
-                    db.add(observation)
-                    capture.status = STATUS_COMPLETE
-                    processed += 1
+                    if processor.process_capture(capture.id, db=db):
+                        processed += 1
+                    else:
+                        # process_capture already marked the row failed and recorded
+                        # error_message; nothing else to do.
+                        pass
                 except Exception as e:
                     logger.error(f"Failed to process {capture.id}: {e}")
+                    # Defensive: ensure failure is persisted even if the processor
+                    # raised unexpectedly.
                     capture.status = STATUS_FAILED
+                    capture.error_message = str(e)
+                    db.commit()
 
-            db.commit()
             return {
                 "message": "Batch processing completed",
                 "processed": processed,
@@ -311,12 +307,13 @@ async def process_pending(
             logger.error(f"Batch processing failed: {e}")
             raise HTTPException(status_code=500, detail=str(e))
     else:
-        # Queue batch job
+        # Queue batch job (the task itself also excludes purged captures).
         task = process_pending_captures.delay()
         return {
             "task_id": task.id,
             "message": "Batch processing queued",
             "pending_count": len(pending),
+            "skipped_purged": skipped_purged,
             "sync": False,
         }
 

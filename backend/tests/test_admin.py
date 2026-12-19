@@ -370,6 +370,142 @@ def test_process_pending_sync_all_purged_reports_skipped(
     assert purged.image_purged_at == purged_at
 
 
+def test_process_capture_sync_applies_inventory_and_resolves_relative_path(
+    client, db, monkeypatch, tmp_path
+):
+    """Sync admin processing must apply inventory side effects like the worker.
+
+    Regression: the admin sync path used to create only an Observation and mark
+    the capture complete, skipping inventory updates. It also passed the raw
+    (often relative) image_path to the analyzer instead of resolving it against
+    STORAGE_PATH.
+    """
+    from app.models.schemas import ObservationItem, VisionOutput
+    from app.services.vision import VisionAnalyzer
+    from app.services import storage as storage_mod
+    from app.db.models import InventoryEvent, InventoryItem, InventoryState
+
+    # Storage root is tmp_path; capture stores a relative path like the real system.
+    monkeypatch.setattr(storage_mod.settings, "STORAGE_PATH", str(tmp_path))
+    monkeypatch.setattr(storage_mod, "_storage_manager", None)
+    images_dir = tmp_path / "images"
+    images_dir.mkdir(parents=True, exist_ok=True)
+    img = images_dir / "cap.jpg"
+    img.write_bytes(b"fake jpeg")
+
+    capture = _make_capture(db, capture_id="cap-rel", image_path="images/cap.jpg")
+
+    analyzed_paths = []
+
+    def fake_analyze(self, image_path):
+        analyzed_paths.append(image_path)
+        return VisionOutput(
+            scene_confidence=0.91,
+            items=[
+                ObservationItem(
+                    name="Peanut Butter",
+                    brand="Jif",
+                    package_type="jar",
+                    quantity_estimate=2,
+                    confidence=0.95,
+                )
+            ],
+            notes="ok",
+        )
+
+    monkeypatch.setattr(VisionAnalyzer, "analyze_image", fake_analyze)
+    # Avoid barcode side effects/noise; not under test here.
+    monkeypatch.setattr("app.workers.capture.detect_barcodes", lambda _p: [])
+    monkeypatch.setattr("app.workers.notify.notify_shopping_list.delay", lambda: None)
+
+    resp = client.post(f"/v1/admin/process-capture/{capture.id}?sync=true")
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "completed"
+    assert body["sync"] is True
+    assert body["observation_id"] is not None
+
+    # Path was resolved against STORAGE_PATH, not passed through raw.
+    assert analyzed_paths == [str(img)]
+
+    db.refresh(capture)
+    assert capture.status == "complete"
+    assert capture.error_message is None
+
+    # Inventory side effects applied (the regression this guards).
+    item = db.query(InventoryItem).filter(InventoryItem.canonical_name == "peanut butter").one()
+    state = db.query(InventoryState).filter(InventoryState.item_id == item.id).one()
+    assert state.count_estimate == 2
+    event = db.query(InventoryEvent).filter(InventoryEvent.capture_id == capture.id).one()
+    assert event.event_type == "seen"
+    assert event.delta == 2
+
+
+def test_process_capture_sync_persists_error_message_on_failure(
+    client, db, monkeypatch, tmp_path
+):
+    """Sync admin processing must persist error_message when analysis fails."""
+    from app.services.vision import VisionAnalyzer
+    from app.services import storage as storage_mod
+
+    monkeypatch.setattr(storage_mod.settings, "STORAGE_PATH", str(tmp_path))
+    monkeypatch.setattr(storage_mod, "_storage_manager", None)
+    images_dir = tmp_path / "images"
+    images_dir.mkdir(parents=True, exist_ok=True)
+    (images_dir / "boom.jpg").write_bytes(b"fake jpeg")
+
+    capture = _make_capture(db, capture_id="cap-boom", image_path="images/boom.jpg")
+
+    def boom(self, image_path):
+        raise RuntimeError("vision exploded")
+
+    monkeypatch.setattr(VisionAnalyzer, "analyze_image", boom)
+    monkeypatch.setattr("app.workers.capture.detect_barcodes", lambda _p: [])
+
+    resp = client.post(f"/v1/admin/process-capture/{capture.id}?sync=true")
+
+    assert resp.status_code == 500
+    db.refresh(capture)
+    assert capture.status == "failed"
+    assert capture.error_message  # persisted, not lost
+    assert "vision exploded" in capture.error_message
+
+
+def test_process_pending_async_skips_purged_captures(client, db, monkeypatch):
+    """Async /admin/process-pending must not queue purged (image_path NULL) captures."""
+    from app.api.routes import admin as admin_routes
+
+    purged, _ = _make_purged_capture(db, capture_id="cap-purged-async")
+    normal = _make_capture(db, capture_id="cap-normal-async", image_path="images/ok.jpg")
+
+    queued = []
+
+    class FakeTask:
+        id = "task-123"
+
+    def fake_delay():
+        # should not be used; endpoint calls process_pending_captures.delay()
+        queued.append("batch")
+        return FakeTask()
+
+    monkeypatch.setattr(admin_routes.process_pending_captures, "delay", fake_delay)
+
+    resp = client.post("/v1/admin/process-pending?sync=false")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["sync"] is False
+    assert body["pending_count"] == 1
+    assert body["skipped_purged"] == 1
+    assert queued == ["batch"]
+
+    # Purged row untouched.
+    db.refresh(purged)
+    assert purged.status == "stored"
+    assert purged.image_path is None
+
+
 # ---------------------------------------------------------------------------
 # Authorization (shared bearer token; no role model)
 # ---------------------------------------------------------------------------
@@ -519,8 +655,38 @@ def test_cleanup_orphans_legacy_int_result(client, db, monkeypatch):
     assert body["deleted_count"] == 3
     assert body["orphans"] == []
 
-    resp = client.post("/v1/admin/storage/cleanup-orphans?dry_run=true")
-    assert resp.status_code == 501
+
+def test_process_pending_sync_persists_error_message_on_failure(
+    client, db, monkeypatch, tmp_path
+):
+    """Sync batch must persist error_message for failed captures (not just status)."""
+    from app.services.vision import VisionAnalyzer
+    from app.services import storage as storage_mod
+
+    monkeypatch.setattr(storage_mod.settings, "STORAGE_PATH", str(tmp_path))
+    monkeypatch.setattr(storage_mod, "_storage_manager", None)
+    images_dir = tmp_path / "images"
+    images_dir.mkdir(parents=True, exist_ok=True)
+    (images_dir / "bad.jpg").write_bytes(b"fake jpeg")
+
+    capture = _make_capture(db, capture_id="cap-bad-batch", image_path="images/bad.jpg")
+
+    def boom(self, image_path):
+        raise RuntimeError("batch boom")
+
+    monkeypatch.setattr(VisionAnalyzer, "analyze_image", boom)
+    monkeypatch.setattr("app.workers.capture.detect_barcodes", lambda _p: [])
+
+    resp = client.post("/v1/admin/process-pending?sync=true")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["processed"] == 0
+    assert body["skipped_purged"] == 0
+    db.refresh(capture)
+    assert capture.status == "failed"
+    assert capture.error_message
+    assert "batch boom" in capture.error_message
 
 
 def test_check_quota_bounds_and_default(client, db, modern_enforcer):
