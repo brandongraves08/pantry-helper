@@ -276,6 +276,16 @@ export const listMembers = async () => {
   return data
 }
 
+export const createMember = async (payload) => {
+  const { data } = await apiClient.post('/v1/household/members', payload)
+  return data
+}
+
+export const updateMember = async (id, payload) => {
+  const { data } = await apiClient.patch(`/v1/household/members/${id}`, payload)
+  return data
+}
+
 // Barcode API
 export const lookupBarcode = async (barcode) => {
   const { data } = await apiClient.get(`/v1/barcode/${encodeURIComponent(barcode)}`)
