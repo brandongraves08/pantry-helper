@@ -23,9 +23,27 @@ urls() {
   echo "Flower:       http://localhost:5555"
 }
 
+# Apply pending migrations and fail loudly if the schema is not at head.
+# A deploy that skipped this once left captures/devices/summary endpoints 500ing
+# on a missing column, so every up/restart now verifies instead of assuming.
+migrate_and_verify() {
+  "${DC[@]}" "${COMPOSE_FILES[@]}" exec -T backend alembic upgrade head
+  local current head
+  # Revision ids in this project are short ("012"), so compare the first token
+  # of `alembic current` / `alembic heads` instead of matching a hash shape.
+  current=$("${DC[@]}" "${COMPOSE_FILES[@]}" exec -T backend alembic current 2>/dev/null | awk 'NF {print $1; exit}')
+  head=$("${DC[@]}" "${COMPOSE_FILES[@]}" exec -T backend alembic heads 2>/dev/null | awk 'NF {print $1; exit}')
+  if [[ -z "$current" || "$current" != "$head" ]]; then
+    echo "ERROR: database migration is not at head (current=${current:-none} head=${head:-none})" >&2
+    exit 1
+  fi
+  echo "Migrations at head (${head})."
+}
+
 case "$cmd" in
   up|up-prod|start|start-prod)
     "${DC[@]}" "${COMPOSE_FILES[@]}" up -d --build
+    migrate_and_verify
     echo "\nServices up ($MODE)."
     urls
     ;;
@@ -34,6 +52,7 @@ case "$cmd" in
     ;;
   restart)
     "${DC[@]}" "${COMPOSE_FILES[@]}" restart
+    migrate_and_verify
     ;;
   ps|status)
     "${DC[@]}" "${COMPOSE_FILES[@]}" ps
