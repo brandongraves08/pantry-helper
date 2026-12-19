@@ -1,6 +1,6 @@
-import { useState } from 'react';
-import { Routes, Route, NavLink } from 'react-router-dom';
-import { Package, Camera, MapPin, Users, Settings, Home, ShoppingCart, ScanLine, Menu, X, BookOpen, CalendarDays, ShieldCheck, Tent } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Routes, Route, NavLink, Link } from 'react-router-dom';
+import { Package, Camera, MapPin, Users, Settings, Home, ShoppingCart, ScanLine, Menu, X, BookOpen, CalendarDays, ShieldCheck, Tent, Monitor, AlertTriangle } from 'lucide-react';
 
 // Page components
 import Dashboard from './pages/Dashboard';
@@ -19,8 +19,17 @@ import Gear from './pages/Gear';
 
 function Layout({ children }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [authNotice, setAuthNotice] = useState(null);
 
   const closeSidebar = () => setSidebarOpen(false);
+
+  useEffect(() => {
+    const handleAuthExpired = (event) => {
+      setAuthNotice(event?.detail?.message || 'Session expired or invalid API token. Update your token in Settings, then retry.');
+    };
+    window.addEventListener('pantry:auth-expired', handleAuthExpired);
+    return () => window.removeEventListener('pantry:auth-expired', handleAuthExpired);
+  }, []);
 
   const sidebar = (
     <>
@@ -42,6 +51,7 @@ function Layout({ children }) {
         <NavItem to="/emergency-plan" icon={ShieldCheck} label="Emergency Plan" onClick={closeSidebar} />
         <NavItem to="/gear" icon={Tent} label="Prepping Gear" onClick={closeSidebar} />
         <NavItem to="/household" icon={Users} label="Household" onClick={closeSidebar} />
+        <NavItem to="/devices" icon={Monitor} label="Devices" onClick={closeSidebar} />
         <NavItem to="/settings" icon={Settings} label="Settings" onClick={closeSidebar} />
       </nav>
 
@@ -97,6 +107,36 @@ function Layout({ children }) {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8">
+          {authNotice && (
+            <div
+              role="alert"
+              className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-amber-900"
+            >
+              <div className="flex items-start gap-3">
+                <AlertTriangle size={18} className="mt-0.5 shrink-0 text-amber-600" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-medium">Authentication required</p>
+                  <p className="mt-1 text-sm text-amber-800">{authNotice}</p>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <Link
+                      to="/settings"
+                      onClick={() => { setAuthNotice(null); closeSidebar(); }}
+                      className="inline-flex items-center rounded-md bg-amber-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-amber-700"
+                    >
+                      Open Settings
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => setAuthNotice(null)}
+                      className="inline-flex items-center rounded-md border border-amber-300 bg-white px-3 py-1.5 text-sm font-medium text-amber-800 hover:bg-amber-100"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
           {children}
         </main>
       </div>

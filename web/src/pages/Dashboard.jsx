@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Package, Camera, AlertCircle, MapPin, TrendingUp, RefreshCw } from 'lucide-react';
 import * as api from '../api/client';
 
@@ -200,8 +201,8 @@ function QuickActionCard({ title, description, icon: Icon, href, color }) {
   };
 
   return (
-    <a
-      href={href}
+    <Link
+      to={href}
       className={`flex items-center gap-4 p-4 rounded-lg transition-colors ${colors[color]}`}
     >
       <div className="p-3 bg-white rounded-lg shadow-sm shrink-0">
@@ -211,7 +212,7 @@ function QuickActionCard({ title, description, icon: Icon, href, color }) {
         <h4 className="font-semibold text-gray-900">{title}</h4>
         <p className="text-sm text-gray-600">{description}</p>
       </div>
-    </a>
+    </Link>
   );
 }
 
