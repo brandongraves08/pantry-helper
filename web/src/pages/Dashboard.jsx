@@ -3,10 +3,20 @@ import { Link } from 'react-router-dom';
 import { Package, Camera, AlertCircle, MapPin, TrendingUp, RefreshCw } from 'lucide-react';
 import * as api from '../api/client';
 
+function isToday(dateString) {
+  if (!dateString) return false;
+  const d = new Date(dateString);
+  if (Number.isNaN(d.getTime())) return false;
+  const now = new Date();
+  return d.getFullYear() === now.getFullYear()
+    && d.getMonth() === now.getMonth()
+    && d.getDate() === now.getDate();
+}
+
 export default function Dashboard() {
   const [stats, setStats] = useState({
     totalItems: 0,
-    recentCaptures: 0,
+    todayCaptures: 0,
     pendingReviews: 0,
     activeZones: 0,
   });
@@ -20,21 +30,39 @@ export default function Dashboard() {
   const loadDashboardData = async () => {
     try {
       setLoading(true);
-      const [inventoryData, capturesData, devicesData] = await Promise.all([
+      const pendingReviewsPromise = typeof api.listPendingReviews === 'function'
+        ? api.listPendingReviews().catch(() => [])
+        : Promise.resolve([]);
+      const [inventoryData, capturesData, devicesData, pendingReviewsData] = await Promise.all([
         api.listInventory(),
-        api.listCaptures({ limit: 5 }),
+        api.listCaptures({ limit: 25 }),
         api.listDevices(),
+        pendingReviewsPromise,
       ]);
 
       const items = inventoryData?.items || [];
       const captures = capturesData?.captures || [];
       const devices = devicesData?.items || [];
+      const pendingReviews = Array.isArray(pendingReviewsData)
+        ? pendingReviewsData
+        : (pendingReviewsData?.items || pendingReviewsData?.reviews || []);
+
+      const zoneLists = await Promise.all(
+        devices.map((d) => (
+          typeof api.getZonesByDevice === 'function'
+            ? api.getZonesByDevice(d.id).catch(() => [])
+            : Promise.resolve([])
+        ))
+      );
+      const activeZones = zoneLists
+        .flat()
+        .filter((z) => z && z.is_active !== false).length;
 
       setStats({
         totalItems: items.length,
-        recentCaptures: captures.filter(c => c.status === 'complete').length,
-        pendingReviews: captures.filter(c => c.status === 'analyzing').length,
-        activeZones: devices.filter(d => d.status === 'active').length || devices.length,
+        todayCaptures: captures.filter((c) => isToday(c.captured_at)).length,
+        pendingReviews: pendingReviews.length,
+        activeZones,
       });
       setRecentCaptures(captures.slice(0, 3));
     } catch (err) {
@@ -63,13 +91,12 @@ export default function Dashboard() {
           icon={Package}
           label="Total Items"
           value={stats.totalItems}
-          trend="+12%"
           color="blue"
         />
         <StatCard
           icon={Camera}
           label="Today's Captures"
-          value={stats.recentCaptures}
+          value={stats.todayCaptures}
           color="green"
         />
         <StatCard
