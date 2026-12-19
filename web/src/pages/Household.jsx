@@ -134,8 +134,13 @@ export default function Household() {
                     )}
                   </div>
                 </div>
-                <button className="text-blue-600 hover:text-blue-800 text-sm font-medium">
-                  Edit
+                <button
+                  type="button"
+                  disabled
+                  title="Member editing coming soon"
+                  className="text-sm font-medium text-gray-400 cursor-not-allowed"
+                >
+                  Edit (coming soon)
                 </button>
               </div>
             </div>

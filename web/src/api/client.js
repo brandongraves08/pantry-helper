@@ -39,7 +39,13 @@ apiClient.interceptors.response.use(
   (error) => {
     if (error.response?.status === 401) {
       localStorage.removeItem('token')
-      window.location.href = '/login'
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('pantry:auth-expired', {
+          detail: {
+            message: 'Session expired or invalid API token. Update your token in Settings, then retry.',
+          },
+        }))
+      }
     }
     return Promise.reject(error)
   }

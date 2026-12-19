@@ -1,9 +1,29 @@
 import { useState } from 'react';
 import { Settings, Server, Database, Bell, Shield, Key } from 'lucide-react';
+import { checkHealth } from '../api/client';
 
 export default function SettingsPage() {
-  const [apiUrl, setApiUrl] = useState('http://localhost:8000');
+  const [apiUrl, setApiUrl] = useState(import.meta.env.VITE_API_URL || window.location.origin);
   const [deviceId, setDeviceId] = useState('pantry-cam-001');
+  const [connectionStatus, setConnectionStatus] = useState({ state: 'idle', message: '' });
+
+  const handleTestConnection = async () => {
+    setConnectionStatus({ state: 'testing', message: 'Testing connection…' });
+    try {
+      const data = await checkHealth();
+      const statusLabel = data?.status || 'ok';
+      setConnectionStatus({
+        state: 'success',
+        message: `Connected (${statusLabel}). The test uses the app's configured API endpoint.`,
+      });
+    } catch (err) {
+      const detail = err?.response?.data?.detail || err?.message || 'Unknown error';
+      setConnectionStatus({
+        state: 'error',
+        message: `Connection failed: ${detail}`,
+      });
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -49,10 +69,32 @@ export default function SettingsPage() {
             </p>
           </div>
 
-          <div className="pt-4 border-t">
-            <button className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700">
-              Test Connection
+          <div className="pt-4 border-t space-y-3">
+            <button
+              type="button"
+              onClick={handleTestConnection}
+              disabled={connectionStatus.state === 'testing'}
+              className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {connectionStatus.state === 'testing' ? 'Testing…' : 'Test Connection'}
             </button>
+            <p className="text-xs text-gray-500">
+              Uses the configured app API endpoint (<code className="bg-gray-100 px-1 rounded">VITE_API_URL</code> / current origin). Editing the URL field does not change the running app&apos;s API target yet.
+            </p>
+            {connectionStatus.message && (
+              <p
+                role="status"
+                className={`text-sm ${
+                  connectionStatus.state === 'success'
+                    ? 'text-green-700'
+                    : connectionStatus.state === 'error'
+                      ? 'text-red-700'
+                      : 'text-gray-600'
+                }`}
+              >
+                {connectionStatus.message}
+              </p>
+            )}
           </div>
         </div>
       </div>
@@ -140,8 +182,13 @@ export default function SettingsPage() {
               <p className="text-sm text-gray-500">••••••••••••••••</p>
             </div>
           </div>
-          <button className="text-blue-600 hover:text-blue-800 text-sm font-medium">
-            Regenerate
+          <button
+            type="button"
+            disabled
+            title="Token regeneration coming soon"
+            className="text-sm font-medium text-gray-400 cursor-not-allowed"
+          >
+            Regenerate (coming soon)
           </button>
         </div>
       </div>
