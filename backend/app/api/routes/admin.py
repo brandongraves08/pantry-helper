@@ -1,5 +1,6 @@
 """Admin control endpoints for manual processing and system monitoring."""
 
+import copy
 import logging
 import shutil
 import time
@@ -569,17 +570,13 @@ async def cleanup_storage(
     try:
         from app.workers.retention import get_retention_enforcer
 
-        enforcer = get_retention_enforcer()
-
-        # Override retention if specified; always restore it afterwards.
-        original_retention = enforcer.retention_days
+        # Use a per-request copy so we never mutate the process-global singleton
+        # (which is also used by the scheduled Celery retention task and quota checks).
+        enforcer = copy.copy(get_retention_enforcer())
         enforcer.retention_days = days
-        try:
-            result = _call_with_optional_dry_run(
-                enforcer.enforce_retention, dry_run=dry_run
-            )
-        finally:
-            enforcer.retention_days = original_retention
+        result = _call_with_optional_dry_run(
+            enforcer.enforce_retention, dry_run=dry_run
+        )
 
         _audit("storage_cleanup", dry_run, result)
 

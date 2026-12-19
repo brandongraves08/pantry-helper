@@ -201,8 +201,12 @@ class RetentionPolicyEnforcer:
                     )
                     continue
                 try:
-                    size = self.storage_manager.get_image_size(image_path)
-                    deleted = self.storage_manager.delete_image(image_path)
+                    size = self.storage_manager.get_image_size(
+                        image_path, raise_on_error=True
+                    )
+                    deleted = self.storage_manager.delete_image(
+                        image_path, raise_on_error=True
+                    )
                 except Exception as exc:
                     result["errors"] += 1
                     logger.error(
@@ -214,12 +218,15 @@ class RetentionPolicyEnforcer:
                 if deleted:
                     result["purged"] += 1
                     freed_bytes += size
-                elif size == 0:
-                    # File already gone: keep the row, mark it purged.
-                    result["missing"] += 1
                 else:
-                    result["errors"] += 1
-                    continue
+                    # delete_image() only returns False without raising for a
+                    # missing/already-gone path (or a path that vanished between
+                    # stat and delete). Unexpected OS errors are raised above, so
+                    # reaching here means the file is not present to delete.
+                    result["missing"] += 1
+                    if size > 0:
+                        # File disappeared between stat and delete.
+                        freed_bytes += size
 
                 capture.image_path = None
                 capture.image_purged_at = _utcnow()

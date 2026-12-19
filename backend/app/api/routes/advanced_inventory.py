@@ -2,7 +2,7 @@
 
 import logging
 import uuid
-from datetime import datetime, timedelta, date
+from datetime import datetime, timedelta, date, timezone
 from typing import List, Optional
 from fastapi import APIRouter, HTTPException, Depends, Query
 from sqlalchemy import func
@@ -144,7 +144,8 @@ async def get_stale_items(
     db: Session = Depends(get_db),
 ):
     """Get items not seen in N days."""
-    cutoff = datetime.utcnow() - timedelta(days=days)
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=days)
 
     states = (
         db.query(InventoryState)
@@ -153,18 +154,22 @@ async def get_stale_items(
         .all()
     )
 
-    return [
-        {
-            "item_id": s.item_id,
-            "canonical_name": s.item.canonical_name if s.item else "Unknown",
-            "last_seen_at": str(s.last_seen_at),
-            "days_since": (
-                (datetime.utcnow() - s.last_seen_at).days if s.last_seen_at else None
-            ),
-            "count_estimate": s.count_estimate,
-        }
-        for s in states
-    ]
+    results = []
+    for s in states:
+        last_seen = s.last_seen_at
+        if last_seen is not None and last_seen.tzinfo is None:
+            last_seen = last_seen.replace(tzinfo=timezone.utc)
+        days_since = (now - last_seen).days if last_seen is not None else None
+        results.append(
+            {
+                "item_id": s.item_id,
+                "canonical_name": s.item.canonical_name if s.item else "Unknown",
+                "last_seen_at": str(s.last_seen_at),
+                "days_since": days_since,
+                "count_estimate": s.count_estimate,
+            }
+        )
+    return results
 
 
 @router.get("/inventory/recent-changes")

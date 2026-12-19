@@ -118,12 +118,14 @@ class StorageManager:
         """Return True when ``image_path`` stays inside the storage directory."""
         return self._resolve(image_path) is not None
 
-    def delete_image(self, image_path: str) -> bool:
+    def delete_image(self, image_path: str, *, raise_on_error: bool = False) -> bool:
         """
         Delete image file.
 
         Args:
             image_path: Relative path to image
+            raise_on_error: When True, raise unexpected OS errors (permission,
+                IO) instead of returning False. Missing files still return False.
 
         Returns:
             True if deleted, False if not found or the path is unsafe
@@ -142,16 +144,23 @@ class StorageManager:
                 logger.warning(f"Image not found for deletion: {image_path}")
                 return False
 
+        except FileNotFoundError:
+            logger.warning(f"Image not found for deletion: {image_path}")
+            return False
         except Exception as e:
             logger.error(f"Failed to delete image {image_path}: {str(e)}")
+            if raise_on_error:
+                raise
             return False
 
-    def get_image_size(self, image_path: str) -> int:
+    def get_image_size(self, image_path: str, *, raise_on_error: bool = False) -> int:
         """
         Get image file size in bytes.
 
         Args:
             image_path: Relative path to image
+            raise_on_error: When True, raise unexpected OS errors (permission,
+                IO) instead of returning 0. Missing files still return 0.
 
         Returns:
             File size in bytes, 0 if not found or the path is unsafe
@@ -167,8 +176,12 @@ class StorageManager:
 
             return 0
 
+        except FileNotFoundError:
+            return 0
         except Exception as e:
             logger.error(f"Failed to get image size {image_path}: {str(e)}")
+            if raise_on_error:
+                raise
             return 0
 
     def get_storage_stats(self) -> dict:
