@@ -499,6 +499,8 @@ async def get_device_captures(
     device_id: str,
     days: int = Query(7, ge=1, le=90),
     status: Optional[CaptureStatus] = Query(None),
+    limit: int = Query(100, ge=1, le=500),
+    skip: int = Query(0, ge=0),
     db: Session = Depends(get_db),
 ):
     """
@@ -510,6 +512,8 @@ async def get_device_captures(
     Query Parameters:
     - days: Number of days of history (1-90, default: 7)
     - status: Filter by capture status (stored, analyzing, complete, failed)
+    - limit: Max captures to return (1-500, default: 100)
+    - skip: Number of captures to skip (default: 0)
 
     Returns:
     - List of captures with timestamps and status
@@ -531,13 +535,16 @@ async def get_device_captures(
     if status:
         query = query.filter(Capture.status == status)
 
-    captures = query.order_by(Capture.created_at.desc()).all()
+    total = query.count()
+    captures = query.order_by(Capture.created_at.desc()).offset(skip).limit(limit).all()
 
     return {
         "device_id": device_id,
         "days": days,
         "status_filter": status,
-        "total": len(captures),
+        "total": total,
+        "limit": limit,
+        "skip": skip,
         "captures": [
             {
                 "id": c.id,

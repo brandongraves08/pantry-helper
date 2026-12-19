@@ -127,14 +127,27 @@ def process_image_capture(self, capture_id: str) -> dict:
 
 @celery_app.task(bind=True, base=DatabaseTask, max_retries=settings.MAX_RETRIES)
 def process_pending_captures(self) -> dict:
-    """Process all pending image captures in batch."""
+    """Process all pending image captures in batch.
+
+    Purged captures (image_path IS NULL) are skipped: they can never be
+    analyzed and would otherwise be retried pointlessly.
+    """
     from app.db.session import SessionLocal
     from app.db.models import Capture
 
     db = None
     try:
         db = SessionLocal()
-        pending = db.query(Capture).filter(Capture.status == "stored").all()
+        pending = (
+            db.query(Capture)
+            .filter(Capture.status == "stored", Capture.image_path.isnot(None))
+            .all()
+        )
+        skipped_purged = (
+            db.query(Capture)
+            .filter(Capture.status == "stored", Capture.image_path.is_(None))
+            .count()
+        )
         processed_count = 0
         for capture in pending:
             try:
@@ -148,8 +161,15 @@ def process_pending_captures(self) -> dict:
                         "error": str(e),
                     },
                 )
-        logger.info("Batch queued", extra={"queued": processed_count})
-        return {"queued_count": processed_count, "status": "queued"}
+        logger.info(
+            "Batch queued",
+            extra={"queued": processed_count, "skipped_purged": skipped_purged},
+        )
+        return {
+            "queued_count": processed_count,
+            "skipped_purged": skipped_purged,
+            "status": "queued",
+        }
     except Exception as exc:
         logger.error("Batch processing error", extra={"error": str(exc)})
         raise self.retry(exc=exc, countdown=min(2**self.request.retries, 600))

@@ -226,6 +226,36 @@ def test_get_device_captures_not_found(client: TestClient):
     assert client.get("/v1/devices/non-existent/captures").status_code == 404
 
 
+def test_get_device_captures_limit_skip(client: TestClient, db: Session):
+    """Device captures listing must be bounded/paginated (default cap + limit/skip)."""
+    device = add_device_row(db, device_id="dev-cap-page")
+    for i in range(5):
+        make_capture(db, device.id, status="complete")
+
+    resp = client.get(f"/v1/devices/{device.id}/captures?days=7&limit=2&skip=1")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["total"] == 5
+    assert body["limit"] == 2
+    assert body["skip"] == 1
+    assert len(body["captures"]) == 2
+
+    # Default limit is present and sane.
+    resp2 = client.get(f"/v1/devices/{device.id}/captures?days=7")
+    assert resp2.status_code == 200
+    body2 = resp2.json()
+    assert body2["limit"] == 100
+    assert body2["skip"] == 0
+    assert body2["total"] == 5
+
+
+def test_get_device_captures_rejects_bad_pagination(client: TestClient, db: Session):
+    device = add_device_row(db, device_id="dev-cap-badpage")
+    assert client.get(f"/v1/devices/{device.id}/captures?limit=0").status_code == 422
+    assert client.get(f"/v1/devices/{device.id}/captures?limit=501").status_code == 422
+    assert client.get(f"/v1/devices/{device.id}/captures?skip=-1").status_code == 422
+
+
 # ---------------------------------------------------------------------------
 # Create validation (DEV-AC-4, DEV-AC-5)
 # ---------------------------------------------------------------------------
