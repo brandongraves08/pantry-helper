@@ -1,47 +1,31 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Package, Camera, AlertCircle, MapPin, TrendingUp, RefreshCw } from 'lucide-react';
+import { Package, Camera, AlertCircle, Cpu, MapPin, RefreshCw } from 'lucide-react';
 import * as api from '../api/client';
 
 export default function Dashboard() {
-  const [stats, setStats] = useState({
-    totalItems: 0,
-    recentCaptures: 0,
-    pendingReviews: 0,
-    activeZones: 0,
-  });
+  const [stats, setStats] = useState({});
   const [recentCaptures, setRecentCaptures] = useState([]);
-  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     loadDashboardData();
   }, []);
 
   const loadDashboardData = async () => {
-    try {
-      setLoading(true);
-      const [inventoryData, capturesData, devicesData] = await Promise.all([
-        api.listInventory(),
-        api.listCaptures({ limit: 5 }),
-        api.listDevices(),
-      ]);
+    const [inventory, captures, devices, reviews] = await Promise.allSettled([
+      api.listInventory(),
+      api.listCaptures({ limit: 5 }),
+      api.listDevices(),
+      api.listPendingReviews(),
+    ]);
 
-      const items = inventoryData?.items || [];
-      const captures = capturesData?.captures || [];
-      const devices = devicesData?.items || [];
-
-      setStats({
-        totalItems: items.length,
-        recentCaptures: captures.filter(c => c.status === 'complete').length,
-        pendingReviews: captures.filter(c => c.status === 'analyzing').length,
-        activeZones: devices.filter(d => d.status === 'active').length || devices.length,
-      });
-      setRecentCaptures(captures.slice(0, 3));
-    } catch (err) {
-      console.error('Failed to load dashboard:', err);
-    } finally {
-      setLoading(false);
-    }
+    setStats({
+      totalItems: inventory.value?.total,
+      totalCaptures: captures.value?.total,
+      pendingReviews: reviews.value?.length,
+      registeredDevices: devices.value?.total,
+    });
+    setRecentCaptures(captures.value?.captures?.slice(0, 3) ?? []);
   };
 
   return (
@@ -63,13 +47,12 @@ export default function Dashboard() {
           icon={Package}
           label="Total Items"
           value={stats.totalItems}
-          trend="+12%"
           color="blue"
         />
         <StatCard
           icon={Camera}
-          label="Today's Captures"
-          value={stats.recentCaptures}
+          label="Total Captures"
+          value={stats.totalCaptures}
           color="green"
         />
         <StatCard
@@ -79,9 +62,9 @@ export default function Dashboard() {
           color="yellow"
         />
         <StatCard
-          icon={MapPin}
-          label="Active Zones"
-          value={stats.activeZones}
+          icon={Cpu}
+          label="Registered Devices"
+          value={stats.registeredDevices}
           color="purple"
         />
       </div>
@@ -166,7 +149,7 @@ export default function Dashboard() {
   );
 }
 
-function StatCard({ icon: Icon, label, value, trend, color }) {
+function StatCard({ icon: Icon, label, value, color }) {
   const colors = {
     blue: 'bg-blue-50 text-blue-600',
     green: 'bg-green-50 text-green-600',
@@ -180,14 +163,8 @@ function StatCard({ icon: Icon, label, value, trend, color }) {
         <div className={`p-2 sm:p-3 rounded-lg ${colors[color]}`}>
           <Icon size={16} className="sm:size-6" />
         </div>
-        {trend && (
-          <span className="flex items-center text-sm font-medium text-green-600">
-            <TrendingUp size={16} className="mr-1" />
-            {trend}
-          </span>
-        )}
       </div>
-      <p className="mt-3 sm:mt-4 text-2xl sm:text-3xl font-bold text-gray-900">{value}</p>
+      <p className="mt-3 sm:mt-4 text-2xl sm:text-3xl font-bold text-gray-900">{value ?? '—'}</p>
       <p className="text-xs sm:text-sm text-gray-500">{label}</p>
     </div>
   );

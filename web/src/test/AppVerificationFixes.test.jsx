@@ -9,6 +9,7 @@ vi.mock('../api/client', () => ({
   listInventory: vi.fn(),
   listCaptures: vi.fn(),
   listDevices: vi.fn(),
+  listPendingReviews: vi.fn(),
   listGear: vi.fn(),
   createGear: vi.fn(),
   updateGear: vi.fn(),
@@ -29,6 +30,7 @@ describe('Frontend verification fixes', () => {
     api.listInventory.mockResolvedValue({ items: [] });
     api.listCaptures.mockResolvedValue({ captures: [] });
     api.listDevices.mockResolvedValue({ items: [] });
+    api.listPendingReviews.mockResolvedValue([]);
     api.listGear.mockResolvedValue({ items: [], total: 0 });
   });
 
