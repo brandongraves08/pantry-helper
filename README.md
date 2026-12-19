@@ -39,6 +39,18 @@ Desktop and phone views of the running label flow (local QA data):
 
 ![Custom pantry barcode label at phone size](docs/screenshots/barcode-labels/mobile.png)
 
+- **Pet supplies** — add, edit, and remove dog/cat food, treats, and medicine records in the Emergency Plan, including on-hand/target amounts, units, notes, and optional expiry dates; saved in this browser only
+
+### Emergency Plan pet supplies
+
+Open **Emergency Plan** and scroll to **Pet supplies**. Add each item with its pet type, supply type, name, amount on hand, target amount, and unit. Notes and expiration date are optional. Use package directions for pet food quantities and follow a veterinarian’s instructions for medicines; the app does not calculate feeding plans or medication doses. These records are separate from shared pantry inventory and shopping, and remain in the current browser’s local storage.
+
+The screenshots below use synthetic example data.
+
+![Emergency Plan pet supplies section on desktop](docs/screenshots/emergency-plan/pet-supplies-desktop.png)
+
+![Emergency Plan pet supplies section on mobile](docs/screenshots/emergency-plan/pet-supplies-mobile.png)
+
 ## Quick Start
 
 ### Docker (Fastest)

@@ -1,7 +1,22 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, Droplet, ShieldCheck, Sprout } from 'lucide-react';
+import { AlertTriangle, Droplet, PawPrint, ShieldCheck, Sprout } from 'lucide-react';
 
 const STORAGE_KEY = 'pantry-helper-emergency-plan-v1';
+const PET_SUPPLIES_STORAGE_KEY = 'pantry-helper-emergency-pet-supplies-v1';
+
+function readPetSupplies() {
+  try {
+    const entries = JSON.parse(window.localStorage.getItem(PET_SUPPLIES_STORAGE_KEY) || '[]');
+    return Array.isArray(entries) ? entries.filter((entry) =>
+      entry && typeof entry.id === 'string' && ['dog', 'cat'].includes(entry.petType)
+      && ['food', 'treats', 'medicine'].includes(entry.supplyType) && typeof entry.name === 'string'
+      && Number.isFinite(entry.amountOnHand) && entry.amountOnHand >= 0
+      && Number.isFinite(entry.targetAmount) && entry.targetAmount >= 0 && typeof entry.unit === 'string' && entry.unit.trim()
+    ) : [];
+  } catch {
+    return [];
+  }
+}
 
 const foods = [
   ['food-rice', 'Long-grain white rice or basmati', '100 lb dry', '165,000'],
@@ -94,6 +109,11 @@ function SectionTitle({ icon: Icon, children, eyebrow }) {
 
 export default function EmergencyPlan() {
   const [checked, setChecked] = useState(readProgress);
+  const [petSupplies, setPetSupplies] = useState(readPetSupplies);
+  const [editingId, setEditingId] = useState(null);
+  const [petSupplyDraft, setPetSupplyDraft] = useState({ petType: 'dog', supplyType: 'food', name: '', amountOnHand: '', targetAmount: '', unit: '', notes: '', expiresAt: '' });
+  const [petSupplyError, setPetSupplyError] = useState('');
+  const [petSupplyStorageError, setPetSupplyStorageError] = useState('');
   useEffect(() => {
     try { window.localStorage.setItem(STORAGE_KEY, JSON.stringify([...checked])); } catch { /* Browser storage may be unavailable; plan remains usable in memory. */ }
   }, [checked]);
@@ -102,6 +122,50 @@ export default function EmergencyPlan() {
     next.has(id) ? next.delete(id) : next.add(id);
     return next;
   });
+  const storePetSupplies = (entries) => {
+    setPetSupplies(entries);
+    try {
+      window.localStorage.setItem(PET_SUPPLIES_STORAGE_KEY, JSON.stringify(entries));
+      setPetSupplyStorageError('');
+    } catch {
+      setPetSupplyStorageError('Could not save pet supplies in this browser. They will remain available until you leave this page.');
+    }
+  };
+  const updatePetSupplyDraft = (event) => {
+    setPetSupplyDraft((previous) => ({ ...previous, [event.target.name]: event.target.value }));
+    setPetSupplyError('');
+  };
+  const savePetSupply = (event) => {
+    event.preventDefault();
+    const name = petSupplyDraft.name.trim();
+    const unit = petSupplyDraft.unit.trim();
+    const amountOnHand = Number(petSupplyDraft.amountOnHand);
+    const targetAmount = Number(petSupplyDraft.targetAmount);
+    if (!name) return setPetSupplyError('Enter a supply name.');
+    if (!unit) return setPetSupplyError('Enter a unit.');
+    if (!petSupplyDraft.amountOnHand || !petSupplyDraft.targetAmount || !Number.isFinite(amountOnHand) || !Number.isFinite(targetAmount) || amountOnHand < 0 || targetAmount < 0) {
+      return setPetSupplyError('Enter non-negative numbers for both amounts.');
+    }
+    const entry = { ...petSupplyDraft, id: editingId || globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`, name, unit, amountOnHand, targetAmount };
+    storePetSupplies(editingId ? petSupplies.map((item) => item.id === editingId ? entry : item) : [...petSupplies, entry]);
+    setEditingId(null);
+    setPetSupplyDraft({ petType: 'dog', supplyType: 'food', name: '', amountOnHand: '', targetAmount: '', unit: '', notes: '', expiresAt: '' });
+    setPetSupplyError('');
+  };
+  const editPetSupply = (entry) => {
+    setEditingId(entry.id);
+    setPetSupplyDraft({ ...entry, amountOnHand: String(entry.amountOnHand), targetAmount: String(entry.targetAmount) });
+    setPetSupplyError('');
+  };
+  const cancelPetSupplyEdit = () => {
+    setEditingId(null);
+    setPetSupplyDraft({ petType: 'dog', supplyType: 'food', name: '', amountOnHand: '', targetAmount: '', unit: '', notes: '', expiresAt: '' });
+    setPetSupplyError('');
+  };
+  const removePetSupply = (id) => {
+    storePetSupplies(petSupplies.filter((item) => item.id !== id));
+    if (editingId === id) cancelPetSupplyEdit();
+  };
 
   return <div className="mx-auto max-w-6xl space-y-6 text-gray-800">
     <header className="rounded-3xl bg-gradient-to-br from-indigo-700 to-indigo-900 p-6 text-white shadow-sm sm:p-8">
@@ -141,6 +205,54 @@ export default function EmergencyPlan() {
       <div className="mt-4 space-y-3 text-sm leading-6 text-gray-700">{checklist.slice(0, 2).map(([id, text]) => <Check key={id} id={id} checked={checked.has(id)} onChange={toggle}>{text}</Check>)}</div>
       <div className="mt-5 rounded-xl border border-amber-200 bg-amber-50 p-4"><Check id="task-no-cook" checked={checked.has('task-no-cook')} onChange={toggle}><strong>Set aside 112,000 kcal</strong> within the inventory for the 14-day no-cook tier. Starting allocation: 16 jars peanut butter, 11 lb crackers, 8 lb nuts or seeds, 6 lb dried fruit, 30 cans beans, 24 cans fish, 20 cans fruit, and 20 cans vegetables. The table estimates this at about <strong>113,720 kcal</strong>. Check labels, divide into 14 household-day portions, and swap ingredients as needed for variety and tolerance.</Check></div>
       <div className="mt-4 text-sm leading-6 text-gray-600"><Check id="task-labels" checked={checked.has('task-labels')} onChange={toggle}>Recheck ingredients on every purchase, especially crackers, pasta, instant potatoes, cereal, bouillon, and canned meals. Check for milk ingredients such as whey and casein and egg ingredients such as albumen. Read full ingredient lists and allergen statements. If avoidance is allergy-related, verify manufacturer cross-contact guidance as needed; use clean prep surfaces and utensils. <SourceLink href="https://www.fda.gov/food/food-allergensgluten-free-guidance-documents-regulatory-information/frequently-asked-questions-food-allergen-labeling-guidance-industry">FDA allergen labeling guidance</SourceLink></Check></div>
+    </Card>
+
+    <Card>
+      <div className="mb-4 flex items-center gap-3">
+        <div className="rounded-xl bg-indigo-50 p-2 text-indigo-700"><PawPrint aria-hidden="true" size={20} /></div>
+        <h2 className="text-xl font-bold text-gray-900">Pet supplies</h2>
+      </div>
+      <p className="mb-4 text-sm leading-6 text-gray-600">Track food, treats, and medicines for dogs and cats. Use package guidance for food quantities and your veterinarian’s instructions for medicines. This list is separate from pantry inventory and shopping.</p>
+      <form onSubmit={savePetSupply} className="grid gap-3 border-b border-gray-200 pb-5 sm:grid-cols-2 lg:grid-cols-4">
+        <label className="text-sm font-medium text-gray-700">Pet type
+          <select name="petType" value={petSupplyDraft.petType} onChange={updatePetSupplyDraft} className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+            <option value="dog">Dog</option><option value="cat">Cat</option>
+          </select>
+        </label>
+        <label className="text-sm font-medium text-gray-700">Supply type
+          <select name="supplyType" value={petSupplyDraft.supplyType} onChange={updatePetSupplyDraft} className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+            <option value="food">Food</option><option value="treats">Treats</option><option value="medicine">Medicine</option>
+          </select>
+        </label>
+        <label className="text-sm font-medium text-gray-700">Supply name
+          <input name="name" value={petSupplyDraft.name} onChange={updatePetSupplyDraft} className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+        </label>
+        <label className="text-sm font-medium text-gray-700">Unit
+          <input name="unit" value={petSupplyDraft.unit} onChange={updatePetSupplyDraft} placeholder="bags, cans, tablets" className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+        </label>
+        <label className="text-sm font-medium text-gray-700">Amount on hand
+          <input type="number" min="0" step="any" name="amountOnHand" value={petSupplyDraft.amountOnHand} onChange={updatePetSupplyDraft} className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+        </label>
+        <label className="text-sm font-medium text-gray-700">Target amount
+          <input type="number" min="0" step="any" name="targetAmount" value={petSupplyDraft.targetAmount} onChange={updatePetSupplyDraft} className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+        </label>
+        <label className="text-sm font-medium text-gray-700">Expiration date <span className="font-normal text-gray-500">(optional)</span>
+          <input type="date" name="expiresAt" value={petSupplyDraft.expiresAt} onChange={updatePetSupplyDraft} className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+        </label>
+        <label className="text-sm font-medium text-gray-700">Notes <span className="font-normal text-gray-500">(optional)</span>
+          <input name="notes" value={petSupplyDraft.notes} onChange={updatePetSupplyDraft} className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+        </label>
+        {petSupplyError && <p role="alert" className="text-sm text-red-700 sm:col-span-2 lg:col-span-4">{petSupplyError}</p>}
+        {petSupplyStorageError && <p role="status" className="text-sm text-amber-800 sm:col-span-2 lg:col-span-4">{petSupplyStorageError}</p>}
+        <div className="flex gap-2 sm:col-span-2 lg:col-span-4">
+          <button type="submit" className="rounded-lg bg-indigo-700 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-700">{editingId ? 'Save changes' : 'Add supply'}</button>
+          {editingId && <button type="button" onClick={cancelPetSupplyEdit} className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-700">Cancel</button>}
+        </div>
+      </form>
+      {petSupplies.length === 0 ? <p className="py-5 text-sm text-gray-600">No pet supplies added yet. Add food, treats, or medicine to keep your emergency supplies accounted for.</p> : <div>{petSupplies.map((entry) => <article key={entry.id} className="flex flex-col gap-3 border-b border-gray-100 py-4 last:border-0 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0"><h3 className="font-semibold text-gray-900">{entry.name}</h3><p className="mt-1 text-sm capitalize text-gray-600">{entry.petType} · {entry.supplyType}</p><p className="mt-1 text-sm text-gray-700">{entry.amountOnHand} {entry.unit} on hand · {entry.targetAmount} {entry.unit} needed</p>{entry.expiresAt && <p className="mt-1 text-sm text-gray-600">Expires: {entry.expiresAt}</p>}{entry.notes && <p className="mt-1 text-sm text-gray-600">{entry.notes}</p>}</div>
+        <div className="flex shrink-0 gap-2"><button type="button" onClick={() => editPetSupply(entry)} aria-label={`Edit ${entry.name}`} className="rounded-lg border border-gray-300 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-700">Edit</button><button type="button" onClick={() => removePetSupply(entry.id)} aria-label={`Remove ${entry.name}`} className="rounded-lg border border-red-200 px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700">Remove</button></div>
+      </article>)}</div>}
     </Card>
 
     <Card><SectionTitle icon={Sprout} eyebrow="Familiar meals">Sample weekly meal rotation</SectionTitle>

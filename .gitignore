@@ -77,6 +77,8 @@ web/.env.*.local
 
 # PWA icons (generated, tracked)
 !web/public/icon-*.png
+# Verified emergency-plan screenshots
+!docs/screenshots/emergency-plan/pet-supplies-*.png
 
 # Logs
 *.log
