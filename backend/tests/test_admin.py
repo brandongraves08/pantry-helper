@@ -61,6 +61,7 @@ def _make_capture(
     status="stored",
     age_days=0,
     device_id="dev-1",
+    image_purged_at=None,
 ):
     if db.query(Device).filter(Device.id == device_id).first() is None:
         _make_device(db, device_id)
@@ -70,6 +71,7 @@ def _make_capture(
         trigger_type="manual",
         captured_at=datetime.utcnow() - timedelta(days=age_days),
         image_path=image_path,
+        image_purged_at=image_purged_at,
         status=status,
     )
     db.add(capture)
@@ -262,6 +264,110 @@ def test_admin_process_specific_capture(client, db):
 
     resp = client.post(f"/v1/admin/process-capture/{cap.id}")
     assert resp.status_code in (200, 500)  # 500 if celery worker not running
+
+
+# ---------------------------------------------------------------------------
+# Purged captures (retention nulls image_path but keeps the row)
+# ---------------------------------------------------------------------------
+
+
+def _make_purged_capture(db, capture_id="cap-purged"):
+    """Create a stored capture whose image was purged by retention."""
+    purged_at = datetime.utcnow()
+    capture = _make_capture(
+        db,
+        capture_id=capture_id,
+        image_path=None,
+        image_purged_at=purged_at,
+    )
+    return capture, purged_at
+
+
+def test_process_capture_sync_purged_returns_409_without_mutation(
+    client, db, monkeypatch
+):
+    """A purged capture is a 409, never a 500, a failure, or an Observation."""
+    from app.services.vision import VisionAnalyzer
+
+    capture, purged_at = _make_purged_capture(db)
+    analyzed = []
+    monkeypatch.setattr(
+        VisionAnalyzer, "analyze_image", lambda self, path: analyzed.append(path)
+    )
+
+    resp = client.post(f"/v1/admin/process-capture/{capture.id}?sync=true")
+
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == "Capture image has been purged"
+    assert analyzed == []
+    assert db.query(Observation).count() == 0
+    db.refresh(capture)
+    assert capture.status == "stored"
+    assert capture.image_path is None
+    assert capture.image_purged_at == purged_at
+
+
+def test_process_pending_sync_skips_purged_and_processes_normal(
+    client, db, monkeypatch, tmp_path
+):
+    """Sync pending processes real captures, skips purged ones, and counts them."""
+    from app.models.schemas import VisionOutput
+    from app.services.vision import VisionAnalyzer
+
+    normal_path = tmp_path / "normal.jpg"
+    normal_path.write_bytes(b"fake image bytes")
+    purged, purged_at = _make_purged_capture(db)
+    normal = _make_capture(db, capture_id="cap-normal", image_path=str(normal_path))
+
+    monkeypatch.setenv("VISION_PROVIDER", "mock")
+    analyzed = []
+
+    def spy(self, path):
+        analyzed.append(path)
+        return VisionOutput(scene_confidence=0.5, items=[], notes="spy")
+
+    monkeypatch.setattr(VisionAnalyzer, "analyze_image", spy)
+
+    resp = client.post("/v1/admin/process-pending?sync=true")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["processed"] == 1
+    assert body["skipped_purged"] == 1
+    assert body["sync"] is True
+    assert analyzed == [str(normal_path)]
+
+    db.refresh(normal)
+    db.refresh(purged)
+    assert normal.status == "complete"
+    assert purged.status == "stored"
+    assert purged.image_path is None
+    assert purged.image_purged_at == purged_at
+    assert db.query(Observation).count() == 1
+
+
+def test_process_pending_sync_all_purged_reports_skipped(
+    client, db, monkeypatch
+):
+    """When every stored capture is purged, sync returns 0 processed + skipped count."""
+    from app.services.vision import VisionAnalyzer
+
+    purged, purged_at = _make_purged_capture(db)
+    analyzed = []
+    monkeypatch.setattr(
+        VisionAnalyzer, "analyze_image", lambda self, path: analyzed.append(path)
+    )
+
+    resp = client.post("/v1/admin/process-pending?sync=true")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["processed"] == 0
+    assert body["skipped_purged"] == 1
+    assert analyzed == []
+    db.refresh(purged)
+    assert purged.status == "stored"
+    assert purged.image_purged_at == purged_at
 
 
 # ---------------------------------------------------------------------------

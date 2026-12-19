@@ -186,6 +186,15 @@ async def process_capture(
         raise HTTPException(status_code=404, detail="Capture not found")
 
     if sync:
+        # A retention purge nulls image_path but keeps the capture row
+        # (migration 012). The capture exists, so this is not a 404, but its
+        # state conflicts with processing: return 409 without mutating the
+        # row or creating an Observation.
+        if capture.image_path is None:
+            raise HTTPException(
+                status_code=409, detail="Capture image has been purged"
+            )
+
         # Process synchronously
         try:
             from app.services.vision import VisionAnalyzer
@@ -239,17 +248,31 @@ async def process_pending(
     Args:
         sync: If True, process synchronously; if False, queue batch job
     """
-    pending = (
-        db.query(Capture).filter(Capture.status == STATUS_STORED).limit(limit).all()
-    )
+    pending_query = db.query(Capture).filter(Capture.status == STATUS_STORED)
+    skipped_purged = 0
+    if sync:
+        # A purged capture keeps its row with image_path = NULL. It can never
+        # reach analyze_image, so exclude it from the sync batch and report
+        # how many stored captures were skipped for that reason.
+        pending_query = pending_query.filter(Capture.image_path.isnot(None))
+        skipped_purged = (
+            db.query(Capture)
+            .filter(Capture.status == STATUS_STORED, Capture.image_path.is_(None))
+            .count()
+        )
+
+    pending = pending_query.limit(limit).all()
 
     if not pending:
-        return {
+        response = {
             "success": True,
             "message": "No pending captures",
             "processed": 0,
             "sync": sync,
         }
+        if sync:
+            response["skipped_purged"] = skipped_purged
+        return response
 
     if sync:
         # Process synchronously
@@ -281,6 +304,7 @@ async def process_pending(
             return {
                 "message": "Batch processing completed",
                 "processed": processed,
+                "skipped_purged": skipped_purged,
                 "sync": True,
             }
         except Exception as e:
