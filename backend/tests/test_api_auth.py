@@ -109,3 +109,51 @@ def test_no_token_configured_allows_writes(client, monkeypatch):
     )
 
     assert resp.status_code == 200
+
+
+def test_ingest_unauthenticated_invalid_body_returns_401_not_422(client, token_enforced):
+    """Auth must run before body validation so unauthenticated callers can't
+    probe endpoint shape via 422s (issue #12)."""
+    # Missing required image file AND invalid numeric field; unauthenticated.
+    resp = client.post(
+        "/v1/ingest",
+        data={
+            "device_id": "unknown-device",
+            "trigger_type": "manual",
+            "battery_v": "not-a-number",
+        },
+        # no image file, no valid token
+    )
+
+    assert resp.status_code == 401
+    assert resp.status_code != 422
+    # Must be the device-auth rejection, not a body validation error.
+    assert resp.json()["detail"] == "Device not found"
+
+
+def test_ingest_authenticated_invalid_body_still_returns_422(client, db, token_enforced):
+    """Authenticated ingest requests keep normal 422 body validation."""
+    from app.db.models import Device
+    from app.auth import TokenManager
+
+    token = "device-token"
+    device = Device(
+        id="test-device-auth-order",
+        name="Test Camera",
+        token_hash=TokenManager.hash_token(token),
+    )
+    db.add(device)
+    db.commit()
+
+    # Auth is valid, but the body is invalid (bad battery_v and missing image).
+    resp = client.post(
+        "/v1/ingest",
+        data={
+            "device_id": "test-device-auth-order",
+            "token": token,
+            "trigger_type": "manual",
+            "battery_v": "not-a-number",
+        },
+    )
+
+    assert resp.status_code == 422

@@ -42,6 +42,83 @@ app = FastAPI(
     description="Event-driven pantry inventory system with ESP32 camera integration",
 )
 
+# --- OpenAPI: declare auth for routes protected by APIAuthMiddleware ----------
+# The middleware enforces a shared Bearer token on all write methods except
+# /v1/ingest* (which authenticates with its own device token). The schema must
+# reflect that so /docs and /openapi.json tell the truth. This is documentation
+# only; runtime enforcement remains in the middleware/dependencies.
+_WRITE_METHODS = {"post", "put", "patch", "delete"}
+_INGEST_PREFIX = "/v1/ingest"
+_SHARED_BEARER_SCHEME = "ApiTokenBearer"
+
+
+def custom_openapi():
+    if app.openapi_schema:
+        return app.openapi_schema
+    from fastapi.openapi.utils import get_openapi
+
+    openapi_schema = get_openapi(
+        title=app.title,
+        version=app.version,
+        description=app.description,
+        routes=app.routes,
+    )
+    components = openapi_schema.setdefault("components", {})
+    schemes = components.setdefault("securitySchemes", {})
+    # Shared API token (PANTRY_API_TOKEN) used by APIAuthMiddleware.
+    schemes.setdefault(
+        _SHARED_BEARER_SCHEME,
+        {
+            "type": "http",
+            "scheme": "bearer",
+            "description": "Shared API token (PANTRY_API_TOKEN) required for write routes.",
+        },
+    )
+
+    # /v1/ingest parses its multipart form manually (to enforce auth before body
+    # validation), so FastAPI can't infer the request body schema. Declare it
+    # explicitly so /docs and /openapi.json remain truthful.
+    ingest_path = openapi_schema.get("paths", {}).get("/v1/ingest", {}).get("post")
+    if ingest_path and "requestBody" not in ingest_path:
+        ingest_path["requestBody"] = {
+            "required": True,
+            "content": {
+                "multipart/form-data": {
+                    "schema": {
+                        "type": "object",
+                        "properties": {
+                            "device_id": {"type": "string", "title": "Device Id"},
+                            "token": {"type": "string", "title": "Token"},
+                            "timestamp": {"type": "string", "title": "Timestamp"},
+                            "trigger_type": {"type": "string", "title": "Trigger Type", "default": "manual"},
+                            "captured_at": {"type": "string", "title": "Captured At"},
+                            "battery_v": {"type": "number", "title": "Battery V"},
+                            "rssi": {"type": "integer", "title": "Rssi"},
+                            "image": {"type": "string", "format": "binary", "title": "Image"},
+                        },
+                        "required": ["device_id", "image"],
+                    }
+                }
+            },
+        }
+
+    for path, methods in openapi_schema.get("paths", {}).items():
+        for method, spec in methods.items():
+            if method not in _WRITE_METHODS:
+                continue
+            if path.startswith(_INGEST_PREFIX):
+                # Ingest uses device-token auth; keep/declare bearer security.
+                spec.setdefault("security", [{"HTTPBearer": []}])
+                continue
+            # Protected by APIAuthMiddleware: declare the shared bearer scheme.
+            spec["security"] = [{_SHARED_BEARER_SCHEME: []}]
+    app.openapi_schema = openapi_schema
+    return app.openapi_schema
+
+
+app.openapi = custom_openapi
+
+
 
 # Exception handler for PantryException
 @app.exception_handler(PantryException)
