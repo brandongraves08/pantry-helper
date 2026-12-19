@@ -15,31 +15,85 @@ logger = logging.getLogger("pantry-api.ingest")
 router = APIRouter()
 
 
+def _form_str(form, key: str, default=None):
+    """Return a form field as a stripped string, or default if missing/blank."""
+    value = form.get(key)
+    if value is None:
+        return default
+    if isinstance(value, UploadFile):
+        return default
+    value = str(value).strip()
+    return value if value else default
+
+
+def _require_form_field(form, key: str):
+    """Mirror FastAPI's 422 for a missing required form field."""
+    if key not in form or form.get(key) in (None, ""):
+        raise HTTPException(
+            status_code=422,
+            detail=[{"type": "missing", "loc": ["body", key], "msg": "Field required", "input": None}],
+        )
+    value = form.get(key)
+    if isinstance(value, UploadFile):
+        # A file field sent as an empty filename is treated as missing.
+        if not value.filename:
+            raise HTTPException(
+                status_code=422,
+                detail=[{"type": "missing", "loc": ["body", key], "msg": "Field required", "input": None}],
+            )
+    return value
+
+
+def _optional_float(form, key: str):
+    value = _form_str(form, key)
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        raise HTTPException(
+            status_code=422,
+            detail=[{"type": "float_parsing", "loc": ["body", key], "msg": "Input should be a valid number, unable to parse string as a number", "input": value}],
+        )
+
+
+def _optional_int(form, key: str):
+    value = _form_str(form, key)
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise HTTPException(
+            status_code=422,
+            detail=[{"type": "int_parsing", "loc": ["body", key], "msg": "Input should be a valid integer, unable to parse string as an integer", "input": value}],
+        )
+
+
 @router.post("/ingest")
 async def ingest_image(
     request: Request,
-    device_id: str = Form(...),
-    token: str = Form(None),
-    timestamp: str = Form(None),
-    trigger_type: str = Form("manual"),
-    captured_at: str = Form(None),
-    battery_v: float = Form(None),
-    rssi: int = Form(None),
-    image: UploadFile = File(...),
     db: Session = Depends(get_db),
     authorization: HTTPAuthorizationCredentials = Depends(security),
 ):
-    logger.info(
-        "Ingest request",
-        extra={
-            "device_id": device_id,
-            "trigger_type": trigger_type,
-            "upload_filename": image.filename,
-            "image_size": 0,
-        },
-    )
+    # Parse the multipart form manually so we can authenticate BEFORE validating
+    # body fields. This prevents unauthenticated callers from probing endpoint
+    # shape via 422 responses (issue #12). Authenticated invalid bodies still
+    # return 422 below.
+    try:
+        form = await request.form()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid multipart form data")
 
-    # Verify device
+    device_id = _form_str(form, "device_id")
+    if not device_id:
+        # Missing device_id means we cannot authenticate; treat as auth failure
+        # rather than a body-validation leak.
+        raise HTTPException(status_code=401, detail="Device not found")
+
+    token = _form_str(form, "token")
+
+    # Verify device (auth first)
     db_device = db.query(Device).filter(Device.id == device_id).first()
     if not db_device:
         logger.warning("Unknown device", extra={"device_id": device_id})
@@ -50,6 +104,31 @@ async def ingest_image(
         auth_token, db_device.token_hash
     ):
         raise HTTPException(status_code=401, detail="Invalid token")
+
+    # --- authenticated: now validate the rest of the body ---
+    timestamp = _form_str(form, "timestamp")
+    trigger_type = _form_str(form, "trigger_type", "manual")
+    captured_at = _form_str(form, "captured_at")
+    battery_v = _optional_float(form, "battery_v")
+    rssi = _optional_int(form, "rssi")
+    image = _require_form_field(form, "image")
+    if not hasattr(image, "read") or not getattr(image, "filename", None):
+        # Allow empty-filename only when it's clearly not a file upload
+        if not hasattr(image, "read"):
+            raise HTTPException(
+                status_code=422,
+                detail=[{"type": "value_error", "loc": ["body", "image"], "msg": "Expected an uploaded file", "input": None}],
+            )
+
+    logger.info(
+        "Ingest request",
+        extra={
+            "device_id": device_id,
+            "trigger_type": trigger_type,
+            "upload_filename": image.filename,
+            "image_size": 0,
+        },
+    )
 
     capture_time = datetime.utcnow()
     timestamp_value = captured_at or timestamp
