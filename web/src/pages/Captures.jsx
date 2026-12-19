@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Camera, Upload, Image, RotateCcw, Check, X, Loader2, Clock, RefreshCw, AlertTriangle, Scan } from 'lucide-react';
 import * as api from '../api/client';
+import { getStoredDefaultDeviceId } from '../api/client';
 
 export default function Captures() {
   const [captures, setCaptures] = useState([]);
@@ -8,7 +9,7 @@ export default function Captures() {
   const [uploading, setUploading] = useState(false);
   const [preview, setPreview] = useState(null);
   const [file, setFile] = useState(null);
-  const [deviceId, setDeviceId] = useState('');
+  const [deviceId, setDeviceId] = useState(() => getStoredDefaultDeviceId());
   const [devices, setDevices] = useState([]);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');

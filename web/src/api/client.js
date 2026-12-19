@@ -1,9 +1,88 @@
 import axios from 'axios'
 
-const API_BASE_URL = import.meta.env.VITE_API_URL ?? ''
+export const API_BASE_URL_STORAGE_KEY = 'pantry.apiBaseUrl'
+export const DEFAULT_DEVICE_ID_STORAGE_KEY = 'pantry.defaultDeviceId'
+
+const ENV_API_BASE_URL = import.meta.env.VITE_API_URL ?? ''
+
+/**
+ * Sanitize a user-supplied API base URL.
+ * - trims whitespace
+ * - allows empty string (meaning "use build default / same origin")
+ * - rejects URLs with embedded credentials (user:pass@) to avoid leaking secrets
+ * - rejects non-http(s) schemes
+ * Returns the sanitized URL string, or '' when the input should fall back to default.
+ * Throws on invalid/unsafe input so callers can surface a clear error.
+ */
+export function sanitizeApiBaseUrl(input) {
+  const raw = (input ?? '').trim()
+  if (!raw) return ''
+
+  let parsed
+  try {
+    parsed = new URL(raw)
+  } catch {
+    throw new Error('API base URL must be a valid http(s) URL')
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('API base URL must use http or https')
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('API base URL must not include credentials')
+  }
+
+  // Normalize: drop trailing slash for consistency.
+  return parsed.origin + parsed.pathname.replace(/\/$/, '') + parsed.search + parsed.hash
+}
+
+export function getStoredApiBaseUrl() {
+  try {
+    const value = localStorage.getItem(API_BASE_URL_STORAGE_KEY)
+    if (value == null) return ''
+    return sanitizeApiBaseUrl(value)
+  } catch {
+    // Corrupt/unsafe stored value — ignore and fall back to build default.
+    return ''
+  }
+}
+
+export function getApiBaseUrl() {
+  const stored = getStoredApiBaseUrl()
+  return stored || ENV_API_BASE_URL
+}
+
+export function setStoredApiBaseUrl(url) {
+  const sanitized = sanitizeApiBaseUrl(url)
+  if (sanitized) {
+    localStorage.setItem(API_BASE_URL_STORAGE_KEY, sanitized)
+  } else {
+    localStorage.removeItem(API_BASE_URL_STORAGE_KEY)
+  }
+  apiClient.defaults.baseURL = getApiBaseUrl()
+  return sanitized
+}
+
+export function getStoredDefaultDeviceId() {
+  try {
+    return (localStorage.getItem(DEFAULT_DEVICE_ID_STORAGE_KEY) || '').trim()
+  } catch {
+    return ''
+  }
+}
+
+export function setStoredDefaultDeviceId(deviceId) {
+  const value = (deviceId ?? '').trim()
+  if (value) {
+    localStorage.setItem(DEFAULT_DEVICE_ID_STORAGE_KEY, value)
+  } else {
+    localStorage.removeItem(DEFAULT_DEVICE_ID_STORAGE_KEY)
+  }
+  return value
+}
 
 const apiClient = axios.create({
-  baseURL: API_BASE_URL,
+  baseURL: getApiBaseUrl(),
   headers: {
     'Content-Type': 'application/json',
   },
