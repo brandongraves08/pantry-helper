@@ -61,7 +61,7 @@ Sources are recorded in `docs/SOURCES.md`.
 
 - **Now (no Gateway access):** the shopping list UI keeps a per-row "Search on Walmart" deep link (`https://www.walmart.com/search?q=<item>`), and an optional Affiliate-API lookup if Brandon supplies consumer ID, key and publisher ID.
 - **Gateway track (access pending):** document and support the hand-off, not the shopping. The shopping agent is the MCP client of the Gateway; it reads the list from Pantry Helper (`get_shopping_list`) and sends the basket to the Gateway. Agent Profile approval and spend limits stay on Walmart's side. Pantry Helper never sees card data, never stores Walmart credentials, and never places an order.
-- **Beta request:** Brandon (or Hermes with his say-so) submits the request at `corporate.walmart.com/agent-gateway-request`. No Gateway code is written against an unpublished endpoint; the design only fixes the interface boundary (MCP client, list in, order out).
+- **Beta request:** already submitted 2026-11-07 (Brandon Graves / Gravey Studios, brandongraves08@gmail.com) at `corporate.walmart.com/agent-gateway-request`; Walmart's page confirmed "Thank you for submitting the form." No acceptance email as of 2026-12-22; access stays invitation-only. No Gateway code is written against an unpublished endpoint; the design only fixes the interface boundary (MCP client, list in, order out).
 
 ### 4. Settings
 
