@@ -19,7 +19,7 @@
 - `/mcp` is disabled (404) when `PANTRY_MCP_TOKEN` is unset; other routes unaffected.
 - Public `/mcp` exposure needs Brandon's explicit approval before any tunnel change; code and tests must pass on LAN/localhost.
 - Tool descriptions start with "Use this when..." and carry accurate annotations.
-- Backend tests run in a clean Python 3.12 venv (Task 0); web checks: `cd web && npm test -- --reporter=dot && npm run build`.
+- Backend tests run in a clean Python 3.12 venv (Task 0) **with the inherited `PYTHONPATH` unset**: `env -u PYTHONPATH .venv312/bin/pytest -q`. This host exports a Hermes python3.14 site-packages path that shadows the venv's own pydantic_core and makes every test fail with `ImportError: cannot import name 'ArgsKwargs'`; web checks: `cd web && npm test -- --reporter=dot && npm run build`.
 
 ## Review Focus
 
