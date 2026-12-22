@@ -8,6 +8,7 @@ pydantic-settings>=2.16.3
 python-dotenv>=1.2.2
 python-multipart>=0.0.31
 openai>=3.51.0
+mcp>=1.2
 pillow>=13.0.0
 aiofiles==23.2.1
 alembic==1.12.1

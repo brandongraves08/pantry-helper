@@ -49,6 +49,13 @@ class Settings(BaseSettings):
     # allowed (dev mode) so existing setups don't break; production should set it.
     PANTRY_API_TOKEN: Optional[str] = os.getenv("PANTRY_API_TOKEN")
 
+    # MCP (ChatGPT Apps SDK) surface. Unset PANTRY_MCP_TOKEN disables /mcp with
+    # a 404 while every other route keeps working.
+    PANTRY_MCP_TOKEN: Optional[str] = os.getenv("PANTRY_MCP_TOKEN")
+    PANTRY_PUBLIC_BASE_URL: str = os.getenv(
+        "PANTRY_PUBLIC_BASE_URL", "http://pantry-helper.thelab.lan:3000"
+    )
+
     # Allowed CORS origins (comma-separated in env). Localhost defaults are safe
     # for local dev; set CORS_ORIGINS to your deployed web origin in production.
     CORS_ORIGINS: list = [
