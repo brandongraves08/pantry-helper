@@ -1,5 +1,8 @@
 # ChatGPT Integration + Walmart Product Lookup Implementation Plan
 
+> **Superseded (2026-12-22):** see `2026-12-22-pantry-chatgpt-app-walmart-gateway.md`. Kept for history.
+
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Expose Pantry Helper's read-only data to ChatGPT through an authenticated MCP endpoint and add cached Walmart Affiliate-API product lookup to the shopping list, with in-app settings for both.

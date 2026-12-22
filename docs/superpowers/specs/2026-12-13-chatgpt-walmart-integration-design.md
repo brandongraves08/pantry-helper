@@ -1,5 +1,8 @@
 # ChatGPT Integration + Walmart Product Lookup — design
 
+> **Superseded (2026-12-22):** the Walmart half is replaced by `2026-12-22-pantry-chatgpt-app-walmart-gateway-design.md` (Walmart Agent Gateway hand-off) and the ChatGPT half by the Apps SDK `tool-only` app in the same document. Kept for history.
+
+
 **Status:** proposed design for Brandon's approval (2026-12-13). Nothing here authorizes implementation, credentials, or deployment by itself. Pantry Helper is a live app on CT202, so a deploy needs Brandon's go.
 
 ## Intent
